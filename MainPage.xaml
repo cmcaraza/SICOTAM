@@ -15,27 +15,46 @@
         <Grid>
             <mapsui:MapControl x:Name="mapControl" />
 
-            <!-- HUD de coordenadas enlazado por MVVM -->
+            <!-- HUD de misión y coordenadas enlazado por MVVM -->
             <Border BackgroundColor="#CC0E0B1A"
                     Stroke="LimeGreen"
                     StrokeThickness="1"
                     StrokeShape="RoundRectangle 6"
-                    Padding="10,5"
+                    Padding="10,6"
                     Margin="10"
                     HorizontalOptions="Start"
                     VerticalOptions="Start">
-                <Label Text="{Binding MapVm.CoordinatesText}"
-                       TextColor="LightGreen"
-                       FontSize="12"
-                       FontAttributes="Bold" />
+                <VerticalStackLayout Spacing="2">
+                    <Label Text="{Binding MissionSummaryText}"
+                           TextColor="LimeGreen"
+                           FontSize="11"
+                           FontAttributes="Bold" />
+                    <Label Text="{Binding MapVm.CoordinatesText}"
+                           TextColor="LightGreen"
+                           FontSize="12"
+                           FontAttributes="Bold" />
+                </VerticalStackLayout>
             </Border>
         </Grid>
     </ContentPage>
 
     <!-- Pestaña 2: Consola ITDL -->
     <ContentPage Title="CONSOLA ITDL" BackgroundColor="#070B12">
-        <Grid RowDefinitions="*, Auto" Padding="12" RowSpacing="10">
-            <CollectionView Grid.Row="0" ItemsSource="{Binding ChatVm.Messages}">
+        <Grid RowDefinitions="Auto, *, Auto" Padding="12" RowSpacing="10">
+            <Border Grid.Row="0"
+                    BackgroundColor="#0E1525"
+                    Stroke="LimeGreen"
+                    StrokeThickness="1"
+                    StrokeShape="RoundRectangle 6"
+                    Padding="10,6">
+                <Label Text="{Binding MissionSummaryText}"
+                       TextColor="LimeGreen"
+                       FontSize="12"
+                       FontAttributes="Bold"
+                       HorizontalTextAlignment="Center" />
+            </Border>
+
+            <CollectionView Grid.Row="1" ItemsSource="{Binding ChatVm.Messages}">
                 <CollectionView.EmptyView>
                     <Label Text="Esperando mensajes ITDL..."
                            TextColor="Gray"
@@ -52,7 +71,7 @@
                 </CollectionView.ItemTemplate>
             </CollectionView>
 
-            <Grid Grid.Row="1" ColumnDefinitions="*, Auto" ColumnSpacing="8">
+            <Grid Grid.Row="2" ColumnDefinitions="*, Auto" ColumnSpacing="8">
                 <Entry Grid.Column="0"
                        Text="{Binding ChatVm.OutgoingMessage}"
                        Placeholder="Mensaje táctico..."

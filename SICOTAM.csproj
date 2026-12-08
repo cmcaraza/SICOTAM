@@ -43,7 +43,7 @@
 
 	<ItemGroup>
 		<!-- App Icon -->
-		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#512BD4" />
+    <MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.png" ForegroundScale="0.65" Color="#1A1A1A" />
 
 		<!-- Splash Screen -->
 		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#512BD4" BaseSize="128,128" />
@@ -79,7 +79,14 @@
 	<ItemGroup>
 	  <Protobuf Include="Protocol\itzamnaMessages.proto" GrpcServices="None" />
 	</ItemGroup>
-  <Target Name="GenerateProtobufBeforeWinUI"
-        BeforeTargets="MarkupCompilePass1"
-        DependsOnTargets="Protobuf_Compile" />
+
+	<ItemGroup>
+	  <MauiXaml Update="Views\SettingsPage.xaml">
+	    <Generator>MSBuild:Compile</Generator>
+	  </MauiXaml>
+	  <MauiXaml Update="Views\StartPage.xaml">
+	    <Generator>MSBuild:Compile</Generator>
+	  </MauiXaml>
+	</ItemGroup>
+  <Target Name="GenerateProtobufBeforeWinUI" BeforeTargets="MarkupCompilePass1" DependsOnTargets="Protobuf_Compile" />
 </Project>

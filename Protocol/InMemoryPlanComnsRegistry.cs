@@ -4,41 +4,77 @@ namespace SICOTAM.Protocol;
 
 public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
 {
-    private Dictionary<string, TacticalNode> _nodesByIp = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record PlanSnapshot(
+        Dictionary<string, TacticalNode> NodesByIp,
+        string Folio,
+        string Algorithm,
+        string FileName);
+
+    private PlanSnapshot _snapshot = new(
+        new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase),
+        string.Empty,
+        string.Empty,
+        string.Empty);
 
     public event Action<int>? PlanUpdated;
 
-    public bool LoadNodes(IEnumerable<TacticalNode> nodes)
+    public bool IsPlanLoaded => Volatile.Read(ref _snapshot).NodesByIp.Count > 0;
+    public string ActiveFolio => Volatile.Read(ref _snapshot).Folio;
+    public string ActiveAlgorithm => Volatile.Read(ref _snapshot).Algorithm;
+    public string ActivePlanFileName => Volatile.Read(ref _snapshot).FileName;
+    public int NodeCount => Volatile.Read(ref _snapshot).NodesByIp.Count;
+
+    public bool LoadNodes(IEnumerable<TacticalNode> nodes) =>
+        CommitNodes(nodes, string.Empty, string.Empty, string.Empty);
+
+    public bool LoadPlan(PlanComnsLoadResult loadResult, string fileName)
+    {
+        if (loadResult is null || !loadResult.Success)
+            return false;
+
+        return CommitNodes(
+            loadResult.Nodes,
+            loadResult.FolioSanitizado,
+            loadResult.AlgorithmName,
+            string.IsNullOrWhiteSpace(fileName) ? "Plan CSV" : fileName.Trim());
+    }
+
+    private bool CommitNodes(
+        IEnumerable<TacticalNode> nodes,
+        string folio,
+        string algorithm,
+        string fileName)
     {
         if (nodes is null)
             return false;
 
-        var next = new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase);
+        var nextMap = new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase);
         foreach (var node in nodes)
         {
             if (string.IsNullOrWhiteSpace(node.IpHost))
                 continue;
 
-            next.TryAdd(node.IpHost.Trim(), node);
+            nextMap.TryAdd(node.IpHost.Trim(), node);
         }
 
-        if (next.Count == 0)
+        if (nextMap.Count == 0)
             return false;
 
-        Interlocked.Exchange(ref _nodesByIp, next);
-        PlanUpdated?.Invoke(next.Count);
+        var nextSnapshot = new PlanSnapshot(nextMap, folio, algorithm, fileName);
+        Interlocked.Exchange(ref _snapshot, nextSnapshot);
+        PlanUpdated?.Invoke(nextMap.Count);
         return true;
     }
 
     public IReadOnlyCollection<TacticalNode> GetAllNodes() =>
-        Volatile.Read(ref _nodesByIp).Values.ToArray();
+        Volatile.Read(ref _snapshot).NodesByIp.Values.ToArray();
 
     public byte[]? GetMissionKeyForIp(string ipHost)
     {
         if (string.IsNullOrWhiteSpace(ipHost))
             return null;
 
-        return Volatile.Read(ref _nodesByIp).TryGetValue(ipHost.Trim(), out var node)
+        return Volatile.Read(ref _snapshot).NodesByIp.TryGetValue(ipHost.Trim(), out var node)
             ? node.MissionKey
             : null;
     }
@@ -48,7 +84,7 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
         if (string.IsNullOrWhiteSpace(ipHost))
             return null;
 
-        return Volatile.Read(ref _nodesByIp).TryGetValue(ipHost.Trim(), out var node)
+        return Volatile.Read(ref _snapshot).NodesByIp.TryGetValue(ipHost.Trim(), out var node)
             ? node.P2pKey
             : null;
     }
@@ -58,7 +94,7 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
         if (string.IsNullOrWhiteSpace(ipHost))
             return null;
 
-        return Volatile.Read(ref _nodesByIp).TryGetValue(ipHost.Trim(), out var node)
+        return Volatile.Read(ref _snapshot).NodesByIp.TryGetValue(ipHost.Trim(), out var node)
             ? node.IdTactico
             : null;
     }
@@ -68,7 +104,7 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
         if (idTactico.IsEmpty)
             return "DESCONOCIDO";
 
-        foreach (var node in Volatile.Read(ref _nodesByIp).Values)
+        foreach (var node in Volatile.Read(ref _snapshot).NodesByIp.Values)
         {
             if (node.IdTactico.AsSpan().SequenceEqual(idTactico))
                 return node.NameCpa;
