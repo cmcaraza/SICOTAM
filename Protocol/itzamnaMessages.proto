@@ -1,0 +1,89 @@
+syntax = "proto3";
+package itzamna.itdl;
+
+// mensajes trazas
+
+message TacticalTrack{
+
+    bytes id_tactico = 1;           //HASH
+    int32 mmsi = 2;
+    bytes tgtRepDesc = 3;           //HASH
+    int32 cat_EuroCtl = 4;
+    bytes classTrack = 5;           //HASH
+    bytes identityTrack = 6;        //HASH
+    bytes dimBatTrack = 7;          //HASH
+    int32 mod_1_Track = 8;
+    int32 mod_2_Track = 9;
+    int32 mod_3_Track = 10;
+    float lat_Track = 11;
+    float lon_Track = 12;
+    float altitud_Track = 13;
+    float curso_Track = 14;
+    float vel_Track = 15;
+    string callSign_Track = 16;
+    string desc_Track = 17;
+}
+
+// 2. PUNTOS DE INTERES(POI)
+
+message PointOfInterest{
+
+    bytes id_tactico = 1;          //HASH
+    string poi_name = 2;
+    float poi_latitude = 3;
+    float poi_longitude = 4;
+    float poi_altitude = 5;
+    bytes poi_source = 6;          //HASH
+    bytes poi_class = 7;           //HASH
+    string poi_description = 8;
+}
+
+// 3. Área de Interés (AOI)
+
+message AreaOfInterest{
+
+    bytes id_tactico = 1;             //HASH
+    int32 aoi_points = 2;
+    float aoi_min_alt = 3;
+    float aoi_max_alt = 4;
+    bytes aoi_coordPoligon = 5;       //WKB
+    float radius = 6;
+    bytes aoi_source = 7;             //HASH
+    bytes aoi_class = 8;              //HASH
+    string aoi_description = 9;
+    bytes aoi_area_type = 10;         //HASH
+}
+message NodeHeartbeat {
+    bytes id_tactico = 1;
+    int64 timestamp = 2;  // 
+    int32 status_code = 3; // 1 = heartbeat
+}
+
+// 5. chat táctico
+
+message TacticalChat{
+
+bytes id_tactico = 1;
+int64 timestamp = 2;
+string mensaje = 3;
+bytes id_mensaje = 4;
+}
+
+// ####################################
+// #                                  #
+// #              WRAPPER             #
+// #                                  #
+// ####################################
+
+
+message ItzamnaPayload{
+
+    oneof payload_type{
+
+        TacticalTrack track = 1;
+        PointOfInterest poi = 2;
+        AreaOfInterest aoi = 3;
+        NodeHeartbeat nhb = 4;
+        TacticalChat chat = 5;
+    }
+}

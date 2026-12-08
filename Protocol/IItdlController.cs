@@ -1,0 +1,22 @@
+﻿using Itzamna.Itdl;
+
+namespace SICOTAM.Protocol;
+
+public interface IItdlController : IDisposable
+{
+    event Action<string>? StatusChanged;
+    event Action<string, string, byte[]>? HeartbeatReceived; // (nameCpa, senderIp, idTactico)
+    event Action<string, string, TacticalChat>? ChatReceived; // (nameCpa, senderIp, chat)
+    event Action<TacticalTrack, string>? TrackReceived;
+    event Action<PointOfInterest, string>? PoiReceived;
+    event Action<AreaOfInterest, string>? AoiReceived;
+
+    bool IsRunning { get; }
+    string? LocalIpHost { get; }
+    string? LocalNameCpa { get; }
+
+    Task<bool> StartAsync(CancellationToken cancellationToken = default);
+    void Stop();
+    Task<bool> SendHeartbeatAsync(CancellationToken cancellationToken = default);
+    Task<bool> SendChatAsync(string text, CancellationToken cancellationToken = default);
+}

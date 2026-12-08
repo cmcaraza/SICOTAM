@@ -1,0 +1,102 @@
+## =====================================================
+## Visual Studio 2022 / Editores
+## =====================================================
+.vs/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.rsuser
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+*.swp
+*~
+
+## =====================================================
+## Compilación .NET / MSBuild / Protobuf autogenerado
+## =====================================================
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+[Dd]ebug/
+[Dd]ebugPublic/
+[Rr]elease/
+[Rr]eleases/
+x64/
+x86/
+[Ww][Ii][Nn]32/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
+out/
+artifacts/
+*.log
+*.tlog
+*.cache
+*.pdb
+*.tmp
+
+## =====================================================
+## Paquetes NuGet
+## =====================================================
+*.nupkg
+*.snupkg
+**/[Pp]ackages/*
+!**/[Pp]ackages/build/
+project.lock.json
+project.fragment.lock.json
+
+## =====================================================
+## .NET MAUI / Android / iOS / Windows (Instaladores y Firmas)
+## =====================================================
+*.apk
+*.aab
+*.dex
+*.ipa
+*.xcarchive/
+*.msix
+*.msixbundle
+*.appx
+*.appxbundle
+*.appxsym
+AppPackages/
+BundleArtifacts/
+Package.StoreAssociation.xml
+
+# Llaves de firma y certificados (NUNCA subir a GitHub)
+*.keystore
+*.jks
+*.pfx
+*.p12
+*.key
+*.pem
+*.mobileprovision
+
+## =====================================================
+## OPSEC y Cartografía Pesada (SICOTAM)
+## =====================================================
+# Mapas offline pesados (superan el límite de 100 MB de GitHub)
+*.mbtiles
+*.tif
+*.tiff
+*.geotiff
+*.shp
+*.dbf
+*.shx
+*.prj
+
+# Planes de comunicaciones reales (descomenta las 2 líneas de abajo si NO quieres
+# subir ningún CSV salvo el de prueba de laboratorio)
+# *.csv
+# !Resources/Raw/plan_comns_prueba_A.csv
+
+## =====================================================
+## Sistema Operativo (Windows / Linux / macOS)
+## =====================================================
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store

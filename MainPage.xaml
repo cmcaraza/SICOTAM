@@ -1,0 +1,72 @@
+﻿<?xml version="1.0" encoding="utf-8" ?>
+<TabbedPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+            xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+            xmlns:android="clr-namespace:Microsoft.Maui.Controls.PlatformConfiguration.AndroidSpecific;assembly=Microsoft.Maui.Controls"
+            xmlns:mapsui="clr-namespace:Mapsui.UI.Maui;assembly=Mapsui.UI.Maui"
+            x:Class="SICOTAM.MainPage"
+            android:TabbedPage.IsSwipePagingEnabled="False"
+            BarBackgroundColor="#0E0B1A"
+            BarTextColor="LightGreen"
+            SelectedTabColor="LimeGreen"
+            UnselectedTabColor="Gray">
+
+    <!-- Pestaña 1: Mapa Táctico -->
+    <ContentPage Title="MAPA TÁCTICO">
+        <Grid>
+            <mapsui:MapControl x:Name="mapControl" />
+
+            <!-- HUD de coordenadas enlazado por MVVM -->
+            <Border BackgroundColor="#CC0E0B1A"
+                    Stroke="LimeGreen"
+                    StrokeThickness="1"
+                    StrokeShape="RoundRectangle 6"
+                    Padding="10,5"
+                    Margin="10"
+                    HorizontalOptions="Start"
+                    VerticalOptions="Start">
+                <Label Text="{Binding MapVm.CoordinatesText}"
+                       TextColor="LightGreen"
+                       FontSize="12"
+                       FontAttributes="Bold" />
+            </Border>
+        </Grid>
+    </ContentPage>
+
+    <!-- Pestaña 2: Consola ITDL -->
+    <ContentPage Title="CONSOLA ITDL" BackgroundColor="#070B12">
+        <Grid RowDefinitions="*, Auto" Padding="12" RowSpacing="10">
+            <CollectionView Grid.Row="0" ItemsSource="{Binding ChatVm.Messages}">
+                <CollectionView.EmptyView>
+                    <Label Text="Esperando mensajes ITDL..."
+                           TextColor="Gray"
+                           HorizontalOptions="Center"
+                           VerticalOptions="Center" />
+                </CollectionView.EmptyView>
+                <CollectionView.ItemTemplate>
+                    <DataTemplate>
+                        <Label Text="{Binding .}"
+                               TextColor="LightGreen"
+                               FontSize="13"
+                               Padding="4,6" />
+                    </DataTemplate>
+                </CollectionView.ItemTemplate>
+            </CollectionView>
+
+            <Grid Grid.Row="1" ColumnDefinitions="*, Auto" ColumnSpacing="8">
+                <Entry Grid.Column="0"
+                       Text="{Binding ChatVm.OutgoingMessage}"
+                       Placeholder="Mensaje táctico..."
+                       PlaceholderColor="Gray"
+                       TextColor="White"
+                       BackgroundColor="#0F172A" />
+                <Button Grid.Column="1"
+                        Text="ENVIAR"
+                        Command="{Binding ChatVm.SendMessageCommand}"
+                        BackgroundColor="#166534"
+                        TextColor="White"
+                        FontAttributes="Bold" />
+            </Grid>
+        </Grid>
+    </ContentPage>
+
+</TabbedPage>
