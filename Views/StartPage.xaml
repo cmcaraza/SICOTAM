@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             x:Class="SICOTAM.Views.StartPage"
+             NavigationPage.HasNavigationBar="False"
+             BackgroundColor="#070B12">
+
+    <Grid RowDefinitions="Auto, *, Auto" Padding="24">
+
+        <!-- Barra superior con botón de engranaje (Configuraciones) -->
+        <Grid Grid.Row="0" ColumnDefinitions="*, Auto" VerticalOptions="Start">
+            <Label Grid.Column="0"
+                   Text="SISTEMA TÁCTICO MÓVIL"
+                   TextColor="#64748B"
+                   FontSize="12"
+                   FontAttributes="Bold"
+                   VerticalOptions="Center" />
+
+            <Button Grid.Column="1"
+                    Text="⚙"
+                    FontSize="22"
+                    WidthRequest="50"
+                    HeightRequest="50"
+                    CornerRadius="25"
+                    Padding="0"
+                    BackgroundColor="#0F172A"
+                    BorderColor="#334155"
+                    BorderWidth="1"
+                    TextColor="LightGreen"
+                    Command="{Binding OpenSettingsCommand}" />
+        </Grid>
+
+        <!-- Bloque central de acceso -->
+        <VerticalStackLayout Grid.Row="1"
+                             Spacing="18"
+                             VerticalOptions="Center"
+                             HorizontalOptions="Fill">
+
+            <Label Text="SICOTAM"
+                   TextColor="LimeGreen"
+                   FontSize="36"
+                   FontAttributes="Bold"
+                   HorizontalTextAlignment="Center" />
+
+            <Label Text="Sistema de Cooperación Táctica Móvil"
+                   TextColor="#CBD5E1"
+                   FontSize="15"
+                   HorizontalTextAlignment="Center" />
+
+            <Border BackgroundColor="#0E1525"
+                    Stroke="#1E293B"
+                    StrokeThickness="1"
+                    StrokeShape="RoundRectangle 12"
+                    Padding="20"
+                    Margin="0,12,0,0">
+
+                <VerticalStackLayout Spacing="16">
+                    <Button Text="INGRESAR"
+                            Command="{Binding EnterCommand}"
+                            HeightRequest="54"
+                            CornerRadius="8"
+                            BackgroundColor="#166534"
+                            TextColor="White"
+                            FontSize="16"
+                            FontAttributes="Bold" />
+
+                    <ActivityIndicator IsRunning="{Binding IsBusy}"
+                                       IsVisible="{Binding IsBusy}"
+                                       Color="LimeGreen"
+                                       HorizontalOptions="Center" />
+
+                    <Label Text="{Binding StatusMessage}"
+                           FontSize="13"
+                           HorizontalTextAlignment="Center"
+                           TextColor="LightGreen">
+                        <Label.Triggers>
+                            <DataTrigger TargetType="Label"
+                                         Binding="{Binding HasError}"
+                                         Value="True">
+                                <Setter Property="TextColor" Value="#F87171" />
+                            </DataTrigger>
+                        </Label.Triggers>
+                    </Label>
+                </VerticalStackLayout>
+            </Border>
+        </VerticalStackLayout>
+
+        <!-- Pie informativo -->
+        <Label Grid.Row="2"
+               Text="Protocolo ITDL | AES-256-GCM + PBKDF2-HMAC-SHA256"
+               TextColor="#475569"
+               FontSize="11"
+               HorizontalTextAlignment="Center" />
+
+    </Grid>
+</ContentPage>
