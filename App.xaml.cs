@@ -1,18 +1,20 @@
-﻿namespace SICOTAM
+﻿using SICOTAM.Views;
+
+namespace SICOTAM
 {
     public partial class App : Application
     {
-        private readonly MainPage _mainPage;
+        private readonly StartPage _startPage;
 
-        public App(MainPage mainPage)
+        public App(StartPage startPage)
         {
             InitializeComponent();
-            _mainPage = mainPage;
+            _startPage = startPage;
         }
 
         protected override Window CreateWindow(IActivationState? activationState)
         {
-            return new Window(_mainPage);
+            return new Window(new NavigationPage(_startPage));
         }
     }
 }

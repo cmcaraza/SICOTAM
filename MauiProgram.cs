@@ -2,10 +2,10 @@
 using SICOTAM.Protocol;
 using SICOTAM.Services;
 using SICOTAM.ViewModels;
+using SICOTAM.Views;
 
 using Microsoft.Extensions.Logging;
 using SkiaSharp.Views.Maui.Controls.Hosting;
-
 
 namespace SICOTAM
 {
@@ -25,13 +25,19 @@ namespace SICOTAM
 
             // Servicios (SOLID - Inversión de Dependencias)
             builder.Services.AddSingleton<IGpsService, MauiGpsService>();
+            builder.Services.AddSingleton<IPlanComnsPickerService, MauiPlanComnsPickerService>();
+            builder.Services.AddSingleton<IAppNavigationService, MauiAppNavigationService>();
 
-            //ViewModels
-
+            // ViewModels
+            builder.Services.AddTransient<StartViewModel>();
+            builder.Services.AddTransient<SettingsViewModel>();
             builder.Services.AddSingleton<MapViewModel>();
             builder.Services.AddSingleton<ChatViewModel>();
             builder.Services.AddSingleton<MainViewModel>();
+
             // Vistas
+            builder.Services.AddTransient<StartPage>();
+            builder.Services.AddTransient<SettingsPage>();
             builder.Services.AddSingleton<MainPage>();
 
             // Derivación de llaves (SOLID - Strategy / DIP)
@@ -44,7 +50,6 @@ namespace SICOTAM
             builder.Services.AddSingleton<IPlanComnsRegistry, InMemoryPlanComnsRegistry>();
             builder.Services.AddSingleton<IPlanComnsLoader, CsvPlanComnsLoader>();
 
-            // Candado Multicast nativo por plataforma
             // Servicios nativos de red Wi-Fi / Multicast por plataforma
 #if ANDROID
             builder.Services.AddSingleton<IMulticastLockService, SICOTAM.Platforms.Android.AndroidMulticastLockService>();
@@ -54,20 +59,15 @@ namespace SICOTAM
             builder.Services.AddSingleton<IWifiNetworkMonitorService, NoOpWifiNetworkMonitorService>();
 #endif
 
-            // Motor de Red y Controlador ITDL (UDP Multicast 239.168.20.2:5005 | HB 1s)
-            builder.Services.AddSingleton(new ItdlNetworkOptions
-            {
-                MulticastAddress = "239.168.20.2",
-                Port = 5005,
-                MulticastTtl = 32,
-                HeartbeatIntervalMs = 1000
-            });
+            // Persistencia de configuración de red ITDL (Preferences / SharedPreferences)
+            var networkOptions = new ItdlNetworkOptions();
+            var networkSettingsService = new PreferencesNetworkSettingsService(networkOptions);
+            builder.Services.AddSingleton(networkOptions);
+            builder.Services.AddSingleton<INetworkSettingsService>(networkSettingsService);
+
+            // Motor de Red y Controlador ITDL
             builder.Services.AddSingleton<IItdlNetworkTransport, UdpMulticastTransport>();
             builder.Services.AddSingleton<IItdlController, ItdlDataLinkController>();
-
-
-
-
 
 #if DEBUG
             builder.Logging.AddDebug();
