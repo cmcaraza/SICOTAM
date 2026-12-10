@@ -11,9 +11,11 @@ namespace SICOTAM
 {
     public static class MauiProgram
     {
+
         public static MauiApp CreateMauiApp()
         {
             var builder = MauiApp.CreateBuilder();
+
             builder
                 .UseMauiApp<App>()
                 .UseSkiaSharp()
@@ -54,9 +56,11 @@ namespace SICOTAM
 #if ANDROID
             builder.Services.AddSingleton<IMulticastLockService, SICOTAM.Platforms.Android.AndroidMulticastLockService>();
             builder.Services.AddSingleton<IWifiNetworkMonitorService, SICOTAM.Platforms.Android.AndroidWifiNetworkMonitorService>();
+            builder.Services.AddSingleton<IItdlBackgroundService, SICOTAM.Platforms.Android.AndroidItdlBackgroundService>();
 #else
             builder.Services.AddSingleton<IMulticastLockService, NoOpMulticastLockService>();
             builder.Services.AddSingleton<IWifiNetworkMonitorService, NoOpWifiNetworkMonitorService>();
+            builder.Services.AddSingleton<IItdlBackgroundService, NoOpItdlBackgroundService>();
 #endif
 
             // Persistencia de configuración de red ITDL (Preferences / SharedPreferences)
