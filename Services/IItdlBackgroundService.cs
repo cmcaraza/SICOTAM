@@ -2,6 +2,13 @@
 
 public interface IItdlBackgroundService
 {
+
+    /// <summary>
+    /// Se dispara cuando el sistema operativo solicita detener el enlace
+    /// (por ejemplo, al cerrar la aplicación desde Recientes en Android).
+    /// </summary>
+    event Action? StopRequested;
+
     /// <summary>
     /// Indica si el servicio de ejecución persistente en segundo plano está activo.
     /// </summary>

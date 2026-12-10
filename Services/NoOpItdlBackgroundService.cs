@@ -2,6 +2,13 @@
 
 public sealed class NoOpItdlBackgroundService : IItdlBackgroundService
 {
+
+    public event Action? StopRequested
+    {
+        add { }
+        remove { }
+    }
+
     public bool IsRunning { get; private set; }
 
     public void Start(string? initialStatus = null)

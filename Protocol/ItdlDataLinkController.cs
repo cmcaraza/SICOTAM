@@ -52,6 +52,7 @@ public sealed class ItdlDataLinkController : IItdlController
 
         _wifiMonitor.WifiReady += OnWifiReady;
         _wifiMonitor.WifiLost += OnWifiLost;
+        _backgroundService.StopRequested += OnBackgroundStopRequested;
     }
 
     public async Task<bool> StartAsync(CancellationToken cancellationToken = default)
@@ -280,14 +281,14 @@ public sealed class ItdlDataLinkController : IItdlController
 
     private async Task HeartbeatLoopAsync(CancellationToken ct)
     {
-        await SendHeartbeatAsync(ct).ConfigureAwait(false);
+        await TrySendHeartbeatSafeAsync(ct).ConfigureAwait(false);
 
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(_options.HeartbeatIntervalMs));
         try
         {
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
-                await SendHeartbeatAsync(ct).ConfigureAwait(false);
+                await TrySendHeartbeatSafeAsync(ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -295,6 +296,35 @@ public sealed class ItdlDataLinkController : IItdlController
         }
     }
 
+    private async Task TrySendHeartbeatSafeAsync(CancellationToken ct)
+    {
+        try
+        {
+            await SendHeartbeatAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[ITDL Tx - HB] Error transitorio enviando Heartbeat (el ciclo continuará): {ex.Message}");
+        }
+    }
+
+    private void OnBackgroundStopRequested()
+    {
+        try
+        {
+            Stop();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[ITDL] Error deteniendo controlador tras cierre desde Recientes: {ex.Message}");
+        }
+    }
     private void OnDatagramReceived(byte[] rawData, string senderIp)
     {
         if (!string.IsNullOrEmpty(LocalIpHost) &&
@@ -385,6 +415,7 @@ public sealed class ItdlDataLinkController : IItdlController
         _transport.DatagramReceived -= OnDatagramReceived;
         _wifiMonitor.WifiReady -= OnWifiReady;
         _wifiMonitor.WifiLost -= OnWifiLost;
+        _backgroundService.StopRequested -= OnBackgroundStopRequested;
         Stop();
         _wifiMonitor.Dispose();
         _lifecycleLock.Dispose();

@@ -20,6 +20,7 @@ public sealed class ItdlForegroundService : Service
     private static readonly object StatusSync = new();
     private static string _latestStatus = "Enlace táctico ITDL activo";
     private static bool _isServiceRunning;
+    internal static event Action? TaskRemoved;
 
     private PowerManager.WakeLock? _wakeLock;
 
@@ -98,8 +99,29 @@ public sealed class ItdlForegroundService : Service
         AcquireWakeLock();
 
         System.Diagnostics.Debug.WriteLine($"[ItdlForegroundService] Activo en primer plano: {status}");
-        return StartCommandResult.Sticky;
+        return StartCommandResult.NotSticky;
     }
+
+
+    public override void OnTaskRemoved(Intent? rootIntent)
+    {
+        System.Diagnostics.Debug.WriteLine(
+            "[ItdlForegroundService] App cerrada desde Recientes (OnTaskRemoved). Deteniendo enlace ITDL...");
+
+        try
+        {
+            TaskRemoved?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[ItdlForegroundService] Error notificando OnTaskRemoved: {ex.Message}");
+        }
+
+        StopSelf();
+        base.OnTaskRemoved(rootIntent);
+    }
+
 
     public override void OnDestroy()
     {

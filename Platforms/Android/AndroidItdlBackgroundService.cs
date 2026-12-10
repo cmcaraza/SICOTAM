@@ -7,7 +7,14 @@ public sealed class AndroidItdlBackgroundService : IItdlBackgroundService
 {
     private volatile bool _isStartRequested;
 
+    public event Action? StopRequested;
+
     public bool IsRunning => ItdlForegroundService.IsServiceRunning;
+
+    public AndroidItdlBackgroundService()
+    {
+        ItdlForegroundService.TaskRemoved += OnServiceTaskRemoved;
+    }
 
     public void Start(string? initialStatus = null)
     {
@@ -69,5 +76,11 @@ public sealed class AndroidItdlBackgroundService : IItdlBackgroundService
         {
             System.Diagnostics.Debug.WriteLine($"[AndroidItdlBackgroundService] Error deteniendo servicio: {ex.Message}");
         }
+    }
+
+    private void OnServiceTaskRemoved()
+    {
+        _isStartRequested = false;
+        StopRequested?.Invoke();
     }
 }
