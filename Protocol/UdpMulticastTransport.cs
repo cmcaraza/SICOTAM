@@ -9,6 +9,7 @@ public sealed class UdpMulticastTransport : IItdlNetworkTransport
 {
     private readonly ItdlNetworkOptions _options;
     private readonly IMulticastLockService _multicastLock;
+    private readonly IWifiNetworkMonitorService _wifiMonitor;
     private readonly object _sync = new();
 
     private UdpClient? _udpClient;
@@ -24,10 +25,12 @@ public sealed class UdpMulticastTransport : IItdlNetworkTransport
 
     public UdpMulticastTransport(
         ItdlNetworkOptions options,
-        IMulticastLockService multicastLock)
+        IMulticastLockService multicastLock,
+        IWifiNetworkMonitorService wifiMonitor)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _multicastLock = multicastLock ?? throw new ArgumentNullException(nameof(multicastLock));
+        _wifiMonitor = wifiMonitor ?? throw new ArgumentNullException(nameof(wifiMonitor));
     }
 
     public IReadOnlyList<IPAddress> GetAvailableIpv4Addresses()
@@ -91,6 +94,13 @@ public sealed class UdpMulticastTransport : IItdlNetworkTransport
                 if (OperatingSystem.IsWindows())
                 {
                     client.ExclusiveAddressUse = false;
+                }
+
+                // Amarrar este socket individualmente al adaptador Wi-Fi táctico ANTES de Bind/Join
+                bool boundToWifi = _wifiMonitor.TryBindSocketToWifi(client.Client);
+                if (!boundToWifi)
+                {
+                    System.Diagnostics.Debug.WriteLine("[UDP Transport] Advertencia: no se pudo amarrar el socket individualmente a Wi-Fi.");
                 }
 
                 // Escucha en 0.0.0.0:5005 para recibir paquetes Multicast entrantes en Android/Linux
@@ -157,6 +167,12 @@ public sealed class UdpMulticastTransport : IItdlNetworkTransport
         }
         catch (ObjectDisposedException)
         {
+            return false;
+        }
+        catch (SocketException ex)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[UDP Transport] Error enviando datagrama ({ex.SocketErrorCode}) desde {LocalInterfaceIp} hacia {target}: {ex.Message}");
             return false;
         }
         catch (Exception ex)

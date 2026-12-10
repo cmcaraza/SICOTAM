@@ -13,6 +13,7 @@ public sealed class ItdlDataLinkController : IItdlController
     private readonly IPlanComnsRegistry _registry;
     private readonly ItdlNetworkOptions _options;
     private readonly IWifiNetworkMonitorService _wifiMonitor;
+    private readonly IItdlBackgroundService _backgroundService;
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
 
     private CancellationTokenSource? _heartbeatCts;
@@ -35,7 +36,8 @@ public sealed class ItdlDataLinkController : IItdlController
         IItdlFrameParser frameParser,
         IPlanComnsRegistry registry,
         ItdlNetworkOptions options,
-        IWifiNetworkMonitorService wifiMonitor)
+        IWifiNetworkMonitorService wifiMonitor,
+        IItdlBackgroundService backgroundService)
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _frameBuilder = frameBuilder ?? throw new ArgumentNullException(nameof(frameBuilder));
@@ -43,23 +45,30 @@ public sealed class ItdlDataLinkController : IItdlController
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _wifiMonitor = wifiMonitor ?? throw new ArgumentNullException(nameof(wifiMonitor));
+        _backgroundService = backgroundService ?? throw new ArgumentNullException(nameof(backgroundService));
 
         _transport.DatagramReceived += OnDatagramReceived;
         _transport.TransportError += msg => StatusChanged?.Invoke($"[ERROR RED] {msg}");
 
         _wifiMonitor.WifiReady += OnWifiReady;
         _wifiMonitor.WifiLost += OnWifiLost;
+        _backgroundService.StopRequested += OnBackgroundStopRequested;
     }
 
     public async Task<bool> StartAsync(CancellationToken cancellationToken = default)
     {
         _autoReconnectEnabled = true;
+
+        // Arrancar el Foreground Service mientras la app está en primer plano (requisito Android 12+)
+        _backgroundService.Start("Iniciando enlace táctico ITDL...");
         _wifiMonitor.StartMonitoring();
 
-        // En Android esperamos al callback OnAvailable (ejecuta BindProcessToNetwork antes de abrir el socket)
+        // En Android esperamos al callback OnAvailable (obtiene la red Wi-Fi para Network.BindSocket)
         if (!_wifiMonitor.IsWifiBound)
         {
-            StatusChanged?.Invoke("Monitor Wi-Fi activo. Esperando enlace con la red Wi-Fi táctica...");
+            const string waitingMsg = "Monitor Wi-Fi activo. Esperando enlace con la red Wi-Fi táctica...";
+            StatusChanged?.Invoke(waitingMsg);
+            _backgroundService.UpdateStatus("Esperando enlace con red Wi-Fi táctica...");
             return false;
         }
 
@@ -80,6 +89,8 @@ public sealed class ItdlDataLinkController : IItdlController
         {
             _lifecycleLock.Release();
         }
+
+        _backgroundService.Stop();
     }
 
     private void OnWifiReady(bool forceRestart)
@@ -114,6 +125,7 @@ public sealed class ItdlDataLinkController : IItdlController
                 {
                     StopTransportOnly();
                     StatusChanged?.Invoke("Wi-Fi desconectado. Enlace ITDL pausado en espera de reconexión...");
+                    _backgroundService.UpdateStatus("Wi-Fi táctico desconectado — esperando reconexión...");
                 }
             }
             finally
@@ -138,6 +150,7 @@ public sealed class ItdlDataLinkController : IItdlController
                     StopTransportOnly();
 
                 StatusChanged?.Invoke("Sin dirección IPv4 activa en Wi-Fi. Esperando asignación...");
+                _backgroundService.UpdateStatus("Sin IPv4 en Wi-Fi — esperando asignación...");
                 return false;
             }
 
@@ -160,6 +173,7 @@ public sealed class ItdlDataLinkController : IItdlController
                 string detected = string.Join(", ", localIps.Select(ip => ip.ToString()));
                 StatusChanged?.Invoke(
                     $"IP local ({detected}) no está en el Plan de Comunicaciones. Esperando IP autorizada...");
+                _backgroundService.UpdateStatus("IP local no autorizada en el Plan de Comns...");
                 return false;
             }
 
@@ -176,7 +190,10 @@ public sealed class ItdlDataLinkController : IItdlController
 
             bool started = await _transport.StartAsync(matchedIp, cancellationToken).ConfigureAwait(false);
             if (!started)
+            {
+                _backgroundService.UpdateStatus("Error al abrir socket UDP — reintentando...");
                 return false;
+            }
 
             LocalIpHost = matchedIpStr;
             byte[]? myId = _registry.GetIdTacticoForIp(LocalIpHost);
@@ -187,6 +204,8 @@ public sealed class ItdlDataLinkController : IItdlController
 
             StatusChanged?.Invoke(
                 $"Enlace ITDL ACTIVO como {LocalNameCpa} ({LocalIpHost}) -> {_options.MulticastAddress}:{_options.Port} (HB cada {_options.HeartbeatIntervalMs} ms)");
+            _backgroundService.UpdateStatus(
+                $"ITDL ACTIVO: {LocalNameCpa} ({LocalIpHost}) -> {_options.MulticastAddress}:{_options.Port}");
 
             return true;
         }
@@ -262,14 +281,14 @@ public sealed class ItdlDataLinkController : IItdlController
 
     private async Task HeartbeatLoopAsync(CancellationToken ct)
     {
-        await SendHeartbeatAsync(ct).ConfigureAwait(false);
+        await TrySendHeartbeatSafeAsync(ct).ConfigureAwait(false);
 
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(_options.HeartbeatIntervalMs));
         try
         {
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
-                await SendHeartbeatAsync(ct).ConfigureAwait(false);
+                await TrySendHeartbeatSafeAsync(ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -277,6 +296,35 @@ public sealed class ItdlDataLinkController : IItdlController
         }
     }
 
+    private async Task TrySendHeartbeatSafeAsync(CancellationToken ct)
+    {
+        try
+        {
+            await SendHeartbeatAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[ITDL Tx - HB] Error transitorio enviando Heartbeat (el ciclo continuará): {ex.Message}");
+        }
+    }
+
+    private void OnBackgroundStopRequested()
+    {
+        try
+        {
+            Stop();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[ITDL] Error deteniendo controlador tras cierre desde Recientes: {ex.Message}");
+        }
+    }
     private void OnDatagramReceived(byte[] rawData, string senderIp)
     {
         if (!string.IsNullOrEmpty(LocalIpHost) &&
@@ -367,6 +415,7 @@ public sealed class ItdlDataLinkController : IItdlController
         _transport.DatagramReceived -= OnDatagramReceived;
         _wifiMonitor.WifiReady -= OnWifiReady;
         _wifiMonitor.WifiLost -= OnWifiLost;
+        _backgroundService.StopRequested -= OnBackgroundStopRequested;
         Stop();
         _wifiMonitor.Dispose();
         _lifecycleLock.Dispose();

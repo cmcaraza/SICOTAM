@@ -1,5 +1,7 @@
-﻿using Android.Content;
+﻿using System.Net.Sockets;
+using Android.Content;
 using Android.Net;
+using Android.OS;
 using SICOTAM.Services;
 
 namespace SICOTAM.Platforms.Android;
@@ -32,12 +34,12 @@ public sealed class AndroidWifiNetworkMonitorService : IWifiNetworkMonitorServic
                 return;
             }
 
-            // Solicitar Wi-Fi explícitamente SIN exigir Internet (clave para Harris / repetidor LAN)
+            // Solicitar Wi-Fi explícitamente SIN exigir Internet (clave para Harris / repetidor LAN + 4G/5G simultáneo)
             using var builder = new NetworkRequest.Builder();
             builder.AddTransportType(TransportType.Wifi);
             builder.RemoveCapability(NetCapability.Internet);
 
-            NetworkRequest? request = builder.Build();
+            using NetworkRequest? request = builder.Build();
             if (request is null)
             {
                 System.Diagnostics.Debug.WriteLine("[AndroidWifiMonitor] No se pudo construir NetworkRequest.");
@@ -45,9 +47,18 @@ public sealed class AndroidWifiNetworkMonitorService : IWifiNetworkMonitorServic
             }
 
             _callback = new WifiNetworkCallback(this);
-            _connectivityManager.RegisterNetworkCallback(request, _callback);
-            _isMonitoring = true;
+            try
+            {
+                // RequestNetwork mantiene viva la interfaz Wi-Fi táctica aunque existan datos móviles activos
+                _connectivityManager.RequestNetwork(request, _callback);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[AndroidWifiMonitor] RequestNetwork falló ({ex.Message}), usando RegisterNetworkCallback.");
+                _connectivityManager.RegisterNetworkCallback(request, _callback);
+            }
 
+            _isMonitoring = true;
             System.Diagnostics.Debug.WriteLine("[AndroidWifiMonitor] Monitoreo Wi-Fi táctico iniciado.");
         }
     }
@@ -69,12 +80,46 @@ public sealed class AndroidWifiNetworkMonitorService : IWifiNetworkMonitorServic
                 System.Diagnostics.Debug.WriteLine($"[AndroidWifiMonitor] Error al detener callback: {ex.Message}");
             }
 
-            BindProcessInternal(null);
             _currentWifiNetwork = null;
             IsWifiBound = false;
             _callback?.Dispose();
             _callback = null;
             _isMonitoring = false;
+        }
+    }
+
+    public bool TryBindSocketToWifi(Socket socket)
+    {
+        if (socket is null || !OperatingSystem.IsAndroidVersionAtLeast(23))
+            return false;
+
+        Network? wifiNetwork;
+        lock (_sync)
+        {
+            wifiNetwork = _currentWifiNetwork;
+        }
+
+        if (wifiNetwork is null)
+        {
+            System.Diagnostics.Debug.WriteLine("[AndroidWifiMonitor] No hay red Wi-Fi activa para BindSocket.");
+            return false;
+        }
+
+        try
+        {
+            int rawFd = socket.Handle.ToInt32();
+            using ParcelFileDescriptor? dupPfd = ParcelFileDescriptor.FromFd(rawFd);
+            if (dupPfd?.FileDescriptor is null)
+                return false;
+
+            wifiNetwork.BindSocket(dupPfd.FileDescriptor);
+            System.Diagnostics.Debug.WriteLine("[AndroidWifiMonitor] Socket UDP amarrado individualmente a Wi-Fi (Network.BindSocket).");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[AndroidWifiMonitor] Error en Network.BindSocket: {ex.Message}");
+            return false;
         }
     }
 
@@ -91,7 +136,6 @@ public sealed class AndroidWifiNetworkMonitorService : IWifiNetworkMonitorServic
             if (isNewNetwork || !IsWifiBound)
             {
                 _currentWifiNetwork = network;
-                BindProcessInternal(network);
                 IsWifiBound = true;
                 shouldNotify = true;
             }
@@ -99,7 +143,7 @@ public sealed class AndroidWifiNetworkMonitorService : IWifiNetworkMonitorServic
 
         if (shouldNotify)
         {
-            System.Diagnostics.Debug.WriteLine("[AndroidWifiMonitor] Wi-Fi disponible y proceso enlazado (BindProcessToNetwork).");
+            System.Diagnostics.Debug.WriteLine("[AndroidWifiMonitor] Wi-Fi táctico disponible para enlace por socket.");
             WifiReady?.Invoke(true);
         }
     }
@@ -116,11 +160,7 @@ public sealed class AndroidWifiNetworkMonitorService : IWifiNetworkMonitorServic
             if (_currentWifiNetwork is null || _currentWifiNetwork.Equals(network))
             {
                 _currentWifiNetwork = network;
-                if (!IsWifiBound)
-                {
-                    BindProcessInternal(network);
-                    IsWifiBound = true;
-                }
+                IsWifiBound = true;
                 shouldNotify = true;
             }
         }
@@ -141,30 +181,14 @@ public sealed class AndroidWifiNetworkMonitorService : IWifiNetworkMonitorServic
             {
                 _currentWifiNetwork = null;
                 IsWifiBound = false;
-                BindProcessInternal(null);
                 shouldNotify = true;
             }
         }
 
         if (shouldNotify)
         {
-            System.Diagnostics.Debug.WriteLine("[AndroidWifiMonitor] Wi-Fi perdido. Proceso desenlazado.");
+            System.Diagnostics.Debug.WriteLine("[AndroidWifiMonitor] Wi-Fi táctico perdido.");
             WifiLost?.Invoke();
-        }
-    }
-
-    private void BindProcessInternal(Network? network)
-    {
-        if (_connectivityManager is null)
-            return;
-
-        if (OperatingSystem.IsAndroidVersionAtLeast(23))
-        {
-            bool bound = _connectivityManager.BindProcessToNetwork(network);
-            System.Diagnostics.Debug.WriteLine(
-                network is not null
-                    ? $"[AndroidWifiMonitor] BindProcessToNetwork(WiFi) = {bound}"
-                    : $"[AndroidWifiMonitor] BindProcessToNetwork(null) = {bound}");
         }
     }
 
