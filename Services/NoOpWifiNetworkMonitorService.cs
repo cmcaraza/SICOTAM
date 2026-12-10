@@ -1,4 +1,6 @@
-﻿namespace SICOTAM.Services;
+﻿using System.Net.Sockets;
+
+namespace SICOTAM.Services;
 
 public sealed class NoOpWifiNetworkMonitorService : IWifiNetworkMonitorService
 {
@@ -10,4 +12,5 @@ public sealed class NoOpWifiNetworkMonitorService : IWifiNetworkMonitorService
     public void StartMonitoring() { }
     public void StopMonitoring() { }
     public void Dispose() { }
+    public bool TryBindSocketToWifi(Socket socket) => true;
 }

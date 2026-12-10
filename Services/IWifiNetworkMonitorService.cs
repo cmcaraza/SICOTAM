@@ -1,4 +1,6 @@
-﻿namespace SICOTAM.Services;
+﻿using System.Net.Sockets;
+
+namespace SICOTAM.Services;
 
 public interface IWifiNetworkMonitorService : IDisposable
 {
@@ -17,4 +19,10 @@ public interface IWifiNetworkMonitorService : IDisposable
 
     void StartMonitoring();
     void StopMonitoring();
+
+    /// <summary>
+    /// Amarra un socket individual a la interfaz Wi-Fi táctica sin afectar
+    /// el resto del proceso (permite coexistir con 4G/5G y Tailscale).
+    /// </summary>
+    bool TryBindSocketToWifi(Socket socket);
 }
