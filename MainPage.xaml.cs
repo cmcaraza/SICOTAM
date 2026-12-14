@@ -1,13 +1,14 @@
-﻿using SICOTAM.Models;
-using SICOTAM.ViewModels;
-using Mapsui;
+﻿using Mapsui;
 using Mapsui.Layers;
 using Mapsui.Projections;
 using Mapsui.Tiling;
+using Mapsui.UI.Maui;
+using SICOTAM.Models;
+using SICOTAM.ViewModels;
 
 namespace SICOTAM;
 
-public partial class MainPage : TabbedPage 
+public partial class MainPage : ContentPage
 {
     private readonly MainViewModel _viewModel;
     private MyLocationLayer? _miUbicacionLayer;
@@ -26,7 +27,7 @@ public partial class MainPage : TabbedPage
     private void InicializarMapa()
     {
         var mapa = new Mapsui.Map();
-        mapa.Layers.Add(OpenStreetMap.CreateTileLayer("SICOTAMtype"));
+        mapa.Layers.Add(OpenStreetMap.CreateTileLayer("SICOTAM"));
 
         _miUbicacionLayer = new MyLocationLayer(mapa);
         mapa.Layers.Add(_miUbicacionLayer);
@@ -40,16 +41,24 @@ public partial class MainPage : TabbedPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
-        if (BindingContext is MainViewModel vm)
-        {
-            await vm.InitializeItdlAsync();
-        }
+        await _viewModel.InitializeItdlAsync();
     }
 
-    protected override void OnDisappearing()
+    protected override bool OnBackButtonPressed()
     {
-        base.OnDisappearing();
-        _viewModel.MapVm.StopTracking();
+        if (_viewModel.IsAnyPanelOpen)
+        {
+            _viewModel.ClosePanelCommand.Execute(null);
+            return true;
+        }
+
+        if (_viewModel.IsMenuExpanded)
+        {
+            _viewModel.ToggleMenuCommand.Execute(null);
+            return true;
+        }
+
+        return true;
     }
 
     private void OnPositionReceived(object? sender, GpsPosition position)
@@ -65,5 +74,4 @@ public partial class MainPage : TabbedPage
             _primerCentrado = false;
         }
     }
-
 }

@@ -38,6 +38,7 @@ namespace SICOTAM
             builder.Services.AddSingleton<MainViewModel>();
 
             // Vistas
+            builder.Services.AddTransient<SplashPage>();
             builder.Services.AddTransient<StartPage>();
             builder.Services.AddTransient<SettingsPage>();
             builder.Services.AddSingleton<MainPage>();

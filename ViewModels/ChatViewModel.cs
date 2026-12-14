@@ -10,12 +10,27 @@ namespace SICOTAM.ViewModels;
 public partial class ChatViewModel : ObservableObject
 {
     private readonly IItdlController _itdlController;
-    private readonly ConcurrentDictionary<string, DateTime> _onlineNodes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (string NameCpa, DateTime LastSeenUtc)> _onlineNodes =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private bool _isPanelOpen;
 
     public ObservableCollection<string> Messages { get; } = [];
 
     [ObservableProperty]
     private string _outgoingMessage = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasUnreadMessages))]
+    private int _unreadCount;
+
+    [ObservableProperty]
+    private int _onlineNodesCount;
+
+    [ObservableProperty]
+    private string _onlineNodesSummary = "Sin nodos remotos detectados.";
+
+    public bool HasUnreadMessages => UnreadCount > 0;
 
     public ChatViewModel(IItdlController itdlController)
     {
@@ -24,6 +39,28 @@ public partial class ChatViewModel : ObservableObject
         _itdlController.StatusChanged += OnStatusChanged;
         _itdlController.HeartbeatReceived += OnHeartbeatReceived;
         _itdlController.ChatReceived += OnChatReceived;
+    }
+
+    public void SetPanelOpen(bool isOpen)
+    {
+        _isPanelOpen = isOpen;
+        if (isOpen && UnreadCount > 0)
+        {
+            MainThread.BeginInvokeOnMainThread(() => UnreadCount = 0);
+        }
+    }
+
+    public void ClearSessionState()
+    {
+        _onlineNodes.Clear();
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            Messages.Clear();
+            OutgoingMessage = string.Empty;
+            UnreadCount = 0;
+            OnlineNodesCount = 0;
+            OnlineNodesSummary = "Sin nodos remotos detectados.";
+        });
     }
 
     public void AddSystemLog(string text)
@@ -63,7 +100,9 @@ public partial class ChatViewModel : ObservableObject
     private void OnHeartbeatReceived(string nameCpa, string senderIp, byte[] idTactico)
     {
         bool isFirstContact = !_onlineNodes.ContainsKey(senderIp);
-        _onlineNodes[senderIp] = DateTime.UtcNow;
+        _onlineNodes[senderIp] = (nameCpa, DateTime.UtcNow);
+
+        RefreshOnlineNodes();
 
         if (isFirstContact)
         {
@@ -81,6 +120,26 @@ public partial class ChatViewModel : ObservableObject
         {
             var ts = DateTime.Now.ToString("HH:mm:ss");
             Messages.Add($"[{ts}] {nameCpa}: {chat.Mensaje}");
+
+            if (!_isPanelOpen)
+            {
+                UnreadCount++;
+            }
+        });
+    }
+
+    private void RefreshOnlineNodes()
+    {
+        var snapshot = _onlineNodes.ToArray();
+        int count = snapshot.Length;
+        string summary = count == 0
+            ? "Sin nodos remotos detectados."
+            : string.Join(Environment.NewLine, snapshot.Select(kv => $"• {kv.Value.NameCpa} ({kv.Key})"));
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            OnlineNodesCount = count;
+            OnlineNodesSummary = summary;
         });
     }
 }

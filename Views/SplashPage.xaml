@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             x:Class="SICOTAM.Views.SplashPage"
+             BackgroundColor="#090F17"
+             NavigationPage.HasNavigationBar="False">
+
+    <Grid BackgroundColor="#090F17">
+        <Grid.GestureRecognizers>
+            <TapGestureRecognizer Tapped="OnSplashTapped" />
+        </Grid.GestureRecognizers>
+
+        <!-- CAPA 0: Mapa ampliado a toda la pantalla en cualquier orientación -->
+        <Image x:Name="MapBackgroundImage"
+               Source="splash_mexico_map.png"
+               Aspect="AspectFill"
+               HorizontalOptions="Fill"
+               VerticalOptions="Fill"
+               Opacity="0"
+               Scale="1.02" />
+
+        <!-- CAPA 1: Velo central suave para que el texto destaque sin tapar el mapa -->
+        <BoxView InputTransparent="True">
+            <BoxView.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#99090F17" Offset="0.0" />
+                    <GradientStop Color="#66090F17" Offset="0.30" />
+                    <GradientStop Color="#99090F17" Offset="0.50" />
+                    <GradientStop Color="#66090F17" Offset="0.70" />
+                    <GradientStop Color="#B3090F17" Offset="1.0" />
+                </LinearGradientBrush>
+            </BoxView.Background>
+        </BoxView>
+
+        <!-- CAPA 2: Tipografía Estilo A adaptada a vertical y horizontal -->
+        <VerticalStackLayout VerticalOptions="Center"
+                             HorizontalOptions="Center"
+                             Padding="20,0"
+                             Spacing="10"
+                             InputTransparent="True">
+
+            <Label x:Name="TitleLabel"
+                   Text="SICOTAM"
+                   TextColor="#F8FAFC"
+                   FontSize="32"
+                   FontAttributes="Bold"
+                   CharacterSpacing="3.5"
+                   LineBreakMode="NoWrap"
+                   MaxLines="1"
+                   HorizontalTextAlignment="Center"
+                   Opacity="0"
+                   Scale="1.65">
+                <Label.Shadow>
+                    <Shadow Brush="#000000"
+                            Offset="0,3"
+                            Radius="14"
+                            Opacity="0.95" />
+                </Label.Shadow>
+            </Label>
+
+            <BoxView x:Name="AccentLine"
+                     HeightRequest="2"
+                     WidthRequest="190"
+                     HorizontalOptions="Center"
+                     Color="#22C55E"
+                     Opacity="0"
+                     ScaleX="0" />
+
+            <Label x:Name="SubtitleLabel"
+                   Text="Sistema de Cooperación Táctico Móvil"
+                   TextColor="#E2E8F0"
+                   FontSize="12"
+                   FontAttributes="Bold"
+                   CharacterSpacing="0.8"
+                   LineBreakMode="WordWrap"
+                   HorizontalTextAlignment="Center"
+                   Opacity="0"
+                   TranslationY="14">
+                <Label.Shadow>
+                    <Shadow Brush="#000000"
+                            Offset="0,2"
+                            Radius="10"
+                            Opacity="0.95" />
+                </Label.Shadow>
+            </Label>
+
+        </VerticalStackLayout>
+
+        <Label x:Name="SkipHintLabel"
+               Text="TOCA PARA CONTINUAR"
+               TextColor="#94A3B8"
+               FontSize="10"
+               CharacterSpacing="1.8"
+               HorizontalOptions="Center"
+               VerticalOptions="End"
+               Margin="0,0,0,22"
+               Opacity="0"
+               InputTransparent="True" />
+    </Grid>
+</ContentPage>
