@@ -29,15 +29,18 @@ namespace SICOTAM
             builder.Services.AddSingleton<IGpsService, MauiGpsService>();
             builder.Services.AddSingleton<IPlanComnsPickerService, MauiPlanComnsPickerService>();
             builder.Services.AddSingleton<IAppNavigationService, MauiAppNavigationService>();
+            builder.Services.AddSingleton<ITacticalLogService, InMemoryTacticalLogService>();
 
             // ViewModels
             builder.Services.AddTransient<StartViewModel>();
             builder.Services.AddTransient<SettingsViewModel>();
             builder.Services.AddSingleton<MapViewModel>();
             builder.Services.AddSingleton<ChatViewModel>();
+            builder.Services.AddSingleton<LogViewModel>();
             builder.Services.AddSingleton<MainViewModel>();
 
             // Vistas
+            builder.Services.AddTransient<SplashPage>();
             builder.Services.AddTransient<StartPage>();
             builder.Services.AddTransient<SettingsPage>();
             builder.Services.AddSingleton<MainPage>();

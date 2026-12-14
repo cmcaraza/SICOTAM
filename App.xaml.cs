@@ -4,17 +4,17 @@ namespace SICOTAM
 {
     public partial class App : Application
     {
-        private readonly StartPage _startPage;
+        private readonly SplashPage _splashPage;
 
-        public App(StartPage startPage)
+        public App(SplashPage splashPage)
         {
             InitializeComponent();
-            _startPage = startPage;
+            _splashPage = splashPage;
         }
 
         protected override Window CreateWindow(IActivationState? activationState)
         {
-            return new Window(new NavigationPage(_startPage));
+            return new Window(_splashPage);
         }
     }
 }

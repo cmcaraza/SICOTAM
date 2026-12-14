@@ -1,6 +1,5 @@
 ﻿using SICOTAM.Views;
 
-
 namespace SICOTAM.Services;
 
 public sealed class MauiAppNavigationService : IAppNavigationService
@@ -22,6 +21,19 @@ public sealed class MauiAppNavigationService : IAppNavigationService
 
             var mainPage = _serviceProvider.GetRequiredService<MainPage>();
             window.Page = mainPage;
+        });
+    }
+
+    public void NavigateToStartPage()
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            Window? window = Application.Current?.Windows.FirstOrDefault();
+            if (window is null)
+                return;
+
+            var startPage = _serviceProvider.GetRequiredService<StartPage>();
+            window.Page = new NavigationPage(startPage);
         });
     }
 
@@ -58,5 +70,19 @@ public sealed class MauiAppNavigationService : IAppNavigationService
 
         await MainThread.InvokeOnMainThreadAsync(() =>
             currentPage.DisplayAlert(title, message, cancel));
+    }
+
+    public async Task<bool> ShowConfirmationAsync(
+        string title,
+        string message,
+        string accept = "Confirmar",
+        string cancel = "Cancelar")
+    {
+        Page? currentPage = Application.Current?.Windows.FirstOrDefault()?.Page;
+        if (currentPage is null)
+            return false;
+
+        return await MainThread.InvokeOnMainThreadAsync(() =>
+            currentPage.DisplayAlert(title, message, accept, cancel));
     }
 }
