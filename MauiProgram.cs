@@ -3,6 +3,8 @@ using SICOTAM.Protocol;
 using SICOTAM.Services;
 using SICOTAM.ViewModels;
 using SICOTAM.Views;
+using SICOTAM.Persistence;
+using SICOTAM.Persistence.Catalogs;
 
 using Microsoft.Extensions.Logging;
 using SkiaSharp.Views.Maui.Controls.Hosting;
@@ -30,6 +32,9 @@ namespace SICOTAM
             builder.Services.AddSingleton<IPlanComnsPickerService, MauiPlanComnsPickerService>();
             builder.Services.AddSingleton<IAppNavigationService, MauiAppNavigationService>();
             builder.Services.AddSingleton<ITacticalLogService, InMemoryTacticalLogService>();
+            builder.Services.AddSingleton<IMissionDatabaseService, SqlCipherMissionDatabaseService>();
+            builder.Services.AddSingleton<ITacticalCatalogService, SqliteTacticalCatalogService>();
+
 
             // ViewModels
             builder.Services.AddTransient<StartViewModel>();

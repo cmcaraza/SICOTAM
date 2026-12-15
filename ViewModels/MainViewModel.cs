@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using SICOTAM.Models;
 using SICOTAM.Protocol;
 using SICOTAM.Services;
+using SICOTAM.Persistence.Catalogs;
 
 namespace SICOTAM.ViewModels;
 
@@ -16,6 +17,7 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly IAppNavigationService _navigationService;
     private readonly ITacticalLogService _logService;
     private int _itdlInitialized;
+    private readonly ITacticalCatalogService _catalogService;
 
     public MapViewModel MapVm { get; }
     public ChatViewModel ChatVm { get; }
@@ -161,6 +163,9 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task InitializeItdlAsync()
     {
+
+      
+
         if (Interlocked.Exchange(ref _itdlInitialized, 1) == 1)
             return;
 
@@ -182,6 +187,7 @@ public sealed partial class MainViewModel : ObservableObject
                 $"Nodos: {_planRegistry.NodeCount} | " +
                 $"KDF: {_planRegistry.ActiveAlgorithm}");
 
+            await _catalogService.InitializeAsync();
             await _itdlController.StartAsync();
             RefreshMissionSummary();
         }
