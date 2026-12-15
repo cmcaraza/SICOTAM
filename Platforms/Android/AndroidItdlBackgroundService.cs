@@ -9,6 +9,8 @@ public sealed class AndroidItdlBackgroundService : IItdlBackgroundService
 
     public event Action? StopRequested;
 
+    public event Action? TaskRemoved;
+
     public bool IsRunning => ItdlForegroundService.IsServiceRunning;
 
     public AndroidItdlBackgroundService()
@@ -81,6 +83,6 @@ public sealed class AndroidItdlBackgroundService : IItdlBackgroundService
     private void OnServiceTaskRemoved()
     {
         _isStartRequested = false;
-        StopRequested?.Invoke();
+        TaskRemoved?.Invoke();
     }
 }

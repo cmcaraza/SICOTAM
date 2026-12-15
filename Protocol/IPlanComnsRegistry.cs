@@ -19,4 +19,6 @@ public interface IPlanComnsRegistry
     byte[]? GetP2pKeyForIp(string ipHost);
     byte[]? GetIdTacticoForIp(string ipHost);
     string GetNameCpaByIdTactico(ReadOnlySpan<byte> idTactico);
+    byte[]? GetActiveMissionKey();
+    void ClearPlan();
 }

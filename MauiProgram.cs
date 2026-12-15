@@ -48,7 +48,7 @@ namespace SICOTAM
             builder.Services.AddTransient<SplashPage>();
             builder.Services.AddTransient<StartPage>();
             builder.Services.AddTransient<SettingsPage>();
-            builder.Services.AddSingleton<MainPage>();
+            builder.Services.AddTransient<MainPage>();
 
             // Derivación de llaves (SOLID - Strategy / DIP)
             builder.Services.AddSingleton<IItdlKeyDerivationService, Pbkdf2KeyDerivationService>();

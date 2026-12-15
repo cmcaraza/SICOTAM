@@ -10,6 +10,8 @@ public interface IItdlController : IDisposable
     event Action<TacticalTrack, string>? TrackReceived;
     event Action<PointOfInterest, string>? PoiReceived;
     event Action<AreaOfInterest, string>? AoiReceived;
+    event Action<string, TacticalChat>? ChatSent;
+
 
     bool IsRunning { get; }
     string? LocalIpHost { get; }

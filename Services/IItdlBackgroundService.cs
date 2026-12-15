@@ -30,4 +30,6 @@ public interface IItdlBackgroundService
     /// Detiene el servicio persistente y libera los recursos asociados.
     /// </summary>
     void Stop();
+
+    event Action? TaskRemoved;
 }

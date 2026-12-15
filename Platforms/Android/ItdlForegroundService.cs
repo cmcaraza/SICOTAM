@@ -17,30 +17,24 @@ public sealed class ItdlForegroundService : Service
     public const string ActionStart = "com.edt.sicotamApi.action.START_ITDL_FGS";
     public const string ExtraStatus = "extra_status";
 
-    private static readonly object StatusSync = new();
+    private static readonly object StatusLock = new();
     private static string _latestStatus = "Enlace táctico ITDL activo";
-    private static bool _isServiceRunning;
-    internal static event Action? TaskRemoved;
 
     private PowerManager.WakeLock? _wakeLock;
 
-    public static bool IsServiceRunning
-    {
-        get
-        {
-            lock (StatusSync)
-            {
-                return _isServiceRunning;
-            }
-        }
-    }
+    public static bool IsServiceRunning { get; private set; }
+    public static event Action? TaskRemoved;
 
-    public static bool PrepareStartStatus(string statusText)
+    public static bool PrepareStartStatus(string initialStatus)
     {
-        lock (StatusSync)
+        lock (StatusLock)
         {
-            _latestStatus = statusText;
-            return _isServiceRunning;
+            if (!string.IsNullOrWhiteSpace(initialStatus))
+            {
+                _latestStatus = initialStatus;
+            }
+
+            return IsServiceRunning;
         }
     }
 
@@ -49,15 +43,17 @@ public sealed class ItdlForegroundService : Service
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
         string status;
-        lock (StatusSync)
+        lock (StatusLock)
         {
-            if (string.IsNullOrWhiteSpace(_latestStatus))
+            string? intentStatus = intent?.GetStringExtra(ExtraStatus);
+            if (string.IsNullOrWhiteSpace(_latestStatus) && !string.IsNullOrWhiteSpace(intentStatus))
             {
-                _latestStatus = intent?.GetStringExtra(ExtraStatus) ?? "Enlace táctico ITDL activo";
+                _latestStatus = intentStatus;
             }
 
-            status = _latestStatus;
-            _isServiceRunning = true;
+            status = string.IsNullOrWhiteSpace(_latestStatus)
+                ? "Enlace táctico ITDL activo"
+                : _latestStatus;
         }
 
         EnsureNotificationChannel(this);
@@ -72,41 +68,19 @@ public sealed class ItdlForegroundService : Service
             StartForeground(NotificationId, notification);
         }
 
-        // Si llegó un UpdateStatus justo mientras corría StartForeground, refrescar con el más reciente
-        string? newerStatus = null;
-        lock (StatusSync)
-        {
-            if (!string.Equals(_latestStatus, status, StringComparison.Ordinal))
-            {
-                newerStatus = _latestStatus;
-            }
-        }
-
-        if (newerStatus is not null)
-        {
-            try
-            {
-                NotificationManagerCompat.From(this)
-                    .Notify(NotificationId, BuildNotification(this, newerStatus));
-                status = newerStatus;
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"[ItdlForegroundService] Error refrescando estado reciente: {ex.Message}");
-            }
-        }
-
         AcquireWakeLock();
+        IsServiceRunning = true;
+
+        // Reaplicar estado más reciente por si llegó un UpdateNotification justo antes de OnStartCommand
+        UpdateNotification(this, status);
 
         System.Diagnostics.Debug.WriteLine($"[ItdlForegroundService] Activo en primer plano: {status}");
         return StartCommandResult.NotSticky;
     }
 
-
     public override void OnTaskRemoved(Intent? rootIntent)
     {
-        System.Diagnostics.Debug.WriteLine(
-            "[ItdlForegroundService] App cerrada desde Recientes (OnTaskRemoved). Deteniendo enlace ITDL...");
+        System.Diagnostics.Debug.WriteLine("[ItdlForegroundService] App cerrada desde Recientes (OnTaskRemoved).");
 
         try
         {
@@ -114,23 +88,30 @@ public sealed class ItdlForegroundService : Service
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine(
-                $"[ItdlForegroundService] Error notificando OnTaskRemoved: {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"[ItdlForegroundService] Error en TaskRemoved: {ex.Message}");
+        }
+
+        IsServiceRunning = false;
+        ReleaseWakeLock();
+
+        if (OperatingSystem.IsAndroidVersionAtLeast(24))
+        {
+            StopForeground(StopForegroundFlags.Remove);
+        }
+        else
+        {
+#pragma warning disable CA1422
+            StopForeground(true);
+#pragma warning restore CA1422
         }
 
         StopSelf();
         base.OnTaskRemoved(rootIntent);
     }
 
-
     public override void OnDestroy()
     {
-        lock (StatusSync)
-        {
-            _isServiceRunning = false;
-            _latestStatus = string.Empty;
-        }
-
+        IsServiceRunning = false;
         ReleaseWakeLock();
 
         if (OperatingSystem.IsAndroidVersionAtLeast(24))
@@ -150,23 +131,23 @@ public sealed class ItdlForegroundService : Service
 
     public static void UpdateNotification(Context context, string statusText)
     {
-        bool running;
-        lock (StatusSync)
+        if (string.IsNullOrWhiteSpace(statusText))
+            return;
+
+        lock (StatusLock)
         {
             _latestStatus = statusText;
-            running = _isServiceRunning;
         }
 
-        // Si aún no ha corrido OnStartCommand, _latestStatus ya quedó guardado y se mostrará al iniciar
-        if (!running)
+        if (!IsServiceRunning)
             return;
 
         try
         {
             EnsureNotificationChannel(context);
             Notification notification = BuildNotification(context, statusText);
-            NotificationManagerCompat.From(context).Notify(NotificationId, notification);
-            System.Diagnostics.Debug.WriteLine($"[ItdlForegroundService] Notificación actualizada: {statusText}");
+            var manager = NotificationManagerCompat.From(context);
+            manager.Notify(NotificationId, notification);
         }
         catch (Exception ex)
         {
