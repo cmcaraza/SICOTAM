@@ -14,10 +14,12 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly IPlanComnsLoader _planLoader;
     private readonly IItdlController _itdlController;
     private readonly IAppNavigationService _navigationService;
+    private readonly ITacticalLogService _logService;
     private int _itdlInitialized;
 
     public MapViewModel MapVm { get; }
     public ChatViewModel ChatVm { get; }
+    public LogViewModel LogVm { get; }
 
     [ObservableProperty]
     private string _missionSummaryText = "FOLIO: -- | ID: Detectando... | NODOS: 0";
@@ -40,7 +42,6 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty]
     private int _registeredNodesCount;
 
-    // ATAK: Oculto por defecto al arrancar
     [ObservableProperty]
     private bool _isMenuExpanded = false;
 
@@ -53,11 +54,11 @@ public sealed partial class MainViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsGpsPanelOpen))]
     [NotifyPropertyChangedFor(nameof(IsPlanComnsPanelOpen))]
     [NotifyPropertyChangedFor(nameof(IsImagesPanelOpen))]
+    [NotifyPropertyChangedFor(nameof(IsLogPanelOpen))]
     [NotifyPropertyChangedFor(nameof(IsFinishPanelOpen))]
     [NotifyPropertyChangedFor(nameof(ActivePanelTitle))]
     private TacticalPanel _activePanel = TacticalPanel.None;
 
-    // Selector visual de Enlace (RF | WAN | RF+WAN) — lógica de sockets en Bloque 4
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsRfOnlySelected))]
     [NotifyPropertyChangedFor(nameof(IsWanOnlySelected))]
@@ -65,7 +66,6 @@ public sealed partial class MainViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(SelectedLinkModeDescription))]
     private string _selectedLinkMode = "RF";
 
-    // Selector visual exclusivo de GPS (Internal | External) — lógica de fuentes en Bloque 3
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsInternalGpsSelected))]
     [NotifyPropertyChangedFor(nameof(IsExternalGpsSelected))]
@@ -91,6 +91,7 @@ public sealed partial class MainViewModel : ObservableObject
     public bool IsGpsPanelOpen => ActivePanel == TacticalPanel.Gps;
     public bool IsPlanComnsPanelOpen => ActivePanel == TacticalPanel.PlanComns;
     public bool IsImagesPanelOpen => ActivePanel == TacticalPanel.Images;
+    public bool IsLogPanelOpen => ActivePanel == TacticalPanel.Log;
     public bool IsFinishPanelOpen => ActivePanel == TacticalPanel.Finish;
 
     public bool IsRfOnlySelected => SelectedLinkMode == "RF";
@@ -124,6 +125,7 @@ public sealed partial class MainViewModel : ObservableObject
         TacticalPanel.Gps => "GPS Y POSICIÓN",
         TacticalPanel.PlanComns => "PLAN DE COMUNICACIONES",
         TacticalPanel.Images => "IMÁGENES TÁCTICAS",
+        TacticalPanel.Log => "LOG DE OPERACIONES",
         TacticalPanel.Finish => "FINALIZAR / PURGAR",
         _ => string.Empty
     };
@@ -131,19 +133,23 @@ public sealed partial class MainViewModel : ObservableObject
     public MainViewModel(
         MapViewModel mapVm,
         ChatViewModel chatVm,
+        LogViewModel logVm,
         IPlanComnsRegistry planRegistry,
         IPlanComnsPickerService pickerService,
         IPlanComnsLoader planLoader,
         IItdlController itdlController,
-        IAppNavigationService navigationService)
+        IAppNavigationService navigationService,
+        ITacticalLogService logService)
     {
         MapVm = mapVm ?? throw new ArgumentNullException(nameof(mapVm));
         ChatVm = chatVm ?? throw new ArgumentNullException(nameof(chatVm));
+        LogVm = logVm ?? throw new ArgumentNullException(nameof(logVm));
         _planRegistry = planRegistry ?? throw new ArgumentNullException(nameof(planRegistry));
         _pickerService = pickerService ?? throw new ArgumentNullException(nameof(pickerService));
         _planLoader = planLoader ?? throw new ArgumentNullException(nameof(planLoader));
         _itdlController = itdlController ?? throw new ArgumentNullException(nameof(itdlController));
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
+        _logService = logService ?? throw new ArgumentNullException(nameof(logService));
 
         _itdlController.StatusChanged += OnItdlStatusChanged;
     }
@@ -162,15 +168,16 @@ public sealed partial class MainViewModel : ObservableObject
         {
             if (!_planRegistry.IsPlanLoaded)
             {
-                ChatVm.AddSystemLog("ERROR: No hay un Plan de Comunicaciones cargado en memoria.");
+                _logService.Log("ERROR", "No hay un Plan de Comunicaciones cargado en memoria.");
                 RefreshMissionSummary();
                 return;
             }
 
             RefreshMissionSummary();
 
-            ChatVm.AddSystemLog(
-                $"Plan activo en RAM ({_planRegistry.ActivePlanFileName}) | " +
+            _logService.Log(
+                "PLAN",
+                $"Activo en RAM ({_planRegistry.ActivePlanFileName}) | " +
                 $"Folio: {_planRegistry.ActiveFolio} | " +
                 $"Nodos: {_planRegistry.NodeCount} | " +
                 $"KDF: {_planRegistry.ActiveAlgorithm}");
@@ -180,7 +187,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            ChatVm.AddSystemLog($"ERROR iniciando ITDL: {ex.Message}");
+            _logService.Log("ERROR", $"Error iniciando ITDL: {ex.Message}");
         }
     }
 
@@ -203,7 +210,7 @@ public sealed partial class MainViewModel : ObservableObject
         else
         {
             ActivePanel = target;
-            IsMenuExpanded = false; // Repliega la grilla automáticamente al abrir la herramienta
+            IsMenuExpanded = false;
         }
     }
 
@@ -220,6 +227,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             SelectedLinkMode = mode;
             HudModeBadge = mode;
+            _logService.Log("ENLACE", $"Modo seleccionado en UI: {mode}");
         }
     }
 
@@ -229,6 +237,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (source is "Internal" or "External")
         {
             SelectedGpsSource = source;
+            _logService.Log("GPS", $"Fuente seleccionada en UI: {source}");
         }
     }
 
@@ -260,6 +269,7 @@ public sealed partial class MainViewModel : ObservableObject
             if (!loadResult.Success)
             {
                 PlanRotationStatus = $"Plan rechazado: {loadResult.ErrorMessage}";
+                _logService.Log("PLAN", $"Rotación rechazada: {loadResult.ErrorMessage}");
                 await _navigationService.ShowMessageAsync("Plan rechazado", loadResult.ErrorMessage);
                 return;
             }
@@ -297,17 +307,19 @@ public sealed partial class MainViewModel : ObservableObject
                 return;
             }
 
-            // Bloque 2: re-cifrar aquí la base SQLite activa con la nueva MissionKey
+            // Paso 2B: re-cifrar aquí la base SQLCipher activa con la nueva MissionKey
             await _itdlController.StartAsync();
 
             PlanRotationStatus = $"Rotación exitosa | Folio: {loadResult.FolioSanitizado} ({loadResult.Nodes.Count} nodos)";
-            ChatVm.AddSystemLog(
+            _logService.Log(
+                "PLAN",
                 $"ROTACIÓN EN CALIENTE | Archivo: {picked.FileName} | Folio: {loadResult.FolioSanitizado} | Nodos: {loadResult.Nodes.Count}");
             RefreshMissionSummary();
         }
         catch (Exception ex)
         {
             PlanRotationStatus = $"Error en rotación: {ex.Message}";
+            _logService.Log("ERROR", $"Error en rotación de plan: {ex.Message}");
         }
         finally
         {
@@ -336,6 +348,7 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             _itdlController.Stop();
+            LogVm.ClearSessionState();
             Interlocked.Exchange(ref _itdlInitialized, 0);
             ActivePanel = TacticalPanel.None;
             _navigationService.NavigateToStartPage();
@@ -363,6 +376,8 @@ public sealed partial class MainViewModel : ObservableObject
         {
             _itdlController.Stop();
             ChatVm.ClearSessionState();
+            LogVm.ClearSessionState();
+            // Paso 2B: eliminar aquí la base SQLCipher del Folio activo
             Interlocked.Exchange(ref _itdlInitialized, 0);
             ActivePanel = TacticalPanel.None;
             _navigationService.NavigateToStartPage();

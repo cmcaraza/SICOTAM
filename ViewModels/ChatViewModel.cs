@@ -4,12 +4,14 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Itzamna.Itdl;
 using SICOTAM.Protocol;
+using SICOTAM.Services;
 
 namespace SICOTAM.ViewModels;
 
 public partial class ChatViewModel : ObservableObject
 {
     private readonly IItdlController _itdlController;
+    private readonly ITacticalLogService _logService;
     private readonly ConcurrentDictionary<string, (string NameCpa, DateTime LastSeenUtc)> _onlineNodes =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -32,11 +34,11 @@ public partial class ChatViewModel : ObservableObject
 
     public bool HasUnreadMessages => UnreadCount > 0;
 
-    public ChatViewModel(IItdlController itdlController)
+    public ChatViewModel(IItdlController itdlController, ITacticalLogService logService)
     {
         _itdlController = itdlController ?? throw new ArgumentNullException(nameof(itdlController));
+        _logService = logService ?? throw new ArgumentNullException(nameof(logService));
 
-        _itdlController.StatusChanged += OnStatusChanged;
         _itdlController.HeartbeatReceived += OnHeartbeatReceived;
         _itdlController.ChatReceived += OnChatReceived;
     }
@@ -63,15 +65,6 @@ public partial class ChatViewModel : ObservableObject
         });
     }
 
-    public void AddSystemLog(string text)
-    {
-        MainThread.BeginInvokeOnMainThread(() =>
-        {
-            var ts = DateTime.Now.ToString("HH:mm:ss");
-            Messages.Add($"[{ts}] SYS: {text}");
-        });
-    }
-
     [RelayCommand]
     private async Task SendMessageAsync()
     {
@@ -88,30 +81,19 @@ public partial class ChatViewModel : ObservableObject
         {
             string localTag = _itdlController.LocalNameCpa ?? "LOCAL";
             Messages.Add($"[{ts}] {localTag}: {text}");
+            _logService.Log("TX-CHAT", $"Enviado por {localTag} | {text.Length} chars");
         }
         else
         {
-            Messages.Add($"[{ts}] ERROR TX: Enlace ITDL inactivo. Mensaje no enviado.");
+            Messages.Add($"[{ts}] [NO ENVIADO] Enlace ITDL inactivo.");
+            _logService.Log("TX-ERR", "Intento de envio de chat con enlace ITDL inactivo.");
         }
     }
 
-    private void OnStatusChanged(string status) => AddSystemLog(status);
-
     private void OnHeartbeatReceived(string nameCpa, string senderIp, byte[] idTactico)
     {
-        bool isFirstContact = !_onlineNodes.ContainsKey(senderIp);
         _onlineNodes[senderIp] = (nameCpa, DateTime.UtcNow);
-
         RefreshOnlineNodes();
-
-        if (isFirstContact)
-        {
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                var ts = DateTime.Now.ToString("HH:mm:ss");
-                Messages.Add($"[{ts}] ENLACE ONLINE: {nameCpa} ({senderIp})");
-            });
-        }
     }
 
     private void OnChatReceived(string nameCpa, string senderIp, TacticalChat chat)

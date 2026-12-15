@@ -10,5 +10,6 @@ public enum TacticalPanel
     Gps,
     PlanComns,
     Images,
+    Log,
     Finish
 }
