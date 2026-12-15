@@ -43,6 +43,7 @@ namespace SICOTAM
             builder.Services.AddSingleton<ChatViewModel>();
             builder.Services.AddSingleton<LogViewModel>();
             builder.Services.AddSingleton<MainViewModel>();
+            builder.Services.AddSingleton<CopViewModel>();
 
             // Vistas
             builder.Services.AddTransient<SplashPage>();

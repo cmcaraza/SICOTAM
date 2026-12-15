@@ -24,6 +24,7 @@ public sealed partial class MainViewModel : ObservableObject
     public MapViewModel MapVm { get; }
     public ChatViewModel ChatVm { get; }
     public LogViewModel LogVm { get; }
+    public CopViewModel CopVm { get; }
 
     [ObservableProperty]
     private string _missionSummaryText = "FOLIO: -- | ID: Detectando... | NODOS: 0";
@@ -138,6 +139,7 @@ public sealed partial class MainViewModel : ObservableObject
         MapViewModel mapVm,
         ChatViewModel chatVm,
         LogViewModel logVm,
+        CopViewModel copVm,
         IPlanComnsRegistry planRegistry,
         IPlanComnsPickerService pickerService,
         IPlanComnsLoader planLoader,
@@ -151,6 +153,7 @@ public sealed partial class MainViewModel : ObservableObject
         MapVm = mapVm ?? throw new ArgumentNullException(nameof(mapVm));
         ChatVm = chatVm ?? throw new ArgumentNullException(nameof(chatVm));
         LogVm = logVm ?? throw new ArgumentNullException(nameof(logVm));
+        CopVm = copVm ?? throw new ArgumentNullException(nameof(copVm));
         _planRegistry = planRegistry ?? throw new ArgumentNullException(nameof(planRegistry));
         _pickerService = pickerService ?? throw new ArgumentNullException(nameof(pickerService));
         _planLoader = planLoader ?? throw new ArgumentNullException(nameof(planLoader));
@@ -168,6 +171,10 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnActivePanelChanged(TacticalPanel value)
     {
         ChatVm.SetPanelOpen(value == TacticalPanel.Chat);
+        if (value != TacticalPanel.None)
+        {
+            CopVm.IsSummaryPanelOpen = false;
+        }
     }
 
     public async Task InitializeItdlAsync()
@@ -193,7 +200,7 @@ public sealed partial class MainViewModel : ObservableObject
             // 1. Inicializar catálogos doctrinales (catalogs.db)
             await _catalogService.InitializeAsync();
 
-            // 2. Abrir base cifrada por Folio (SQLCipher) y recuperar últimos 15 chats
+            // 2. Abrir base cifrada por Folio (SQLCipher) y restaurar Chat + COP
             byte[]? missionKey = _planRegistry.GetActiveMissionKey();
             if (missionKey is not null)
             {
@@ -201,6 +208,7 @@ public sealed partial class MainViewModel : ObservableObject
                 if (dbReady)
                 {
                     await ChatVm.LoadHistoryAsync();
+                    await CopVm.LoadFromMissionDbAsync();
                 }
             }
 
@@ -340,6 +348,7 @@ public sealed partial class MainViewModel : ObservableObject
                 if (rotatedDb && !string.Equals(previousFolio, loadResult.FolioSanitizado, StringComparison.OrdinalIgnoreCase))
                 {
                     await ChatVm.LoadHistoryAsync();
+                    await CopVm.LoadFromMissionDbAsync();
                 }
             }
 
@@ -383,6 +392,7 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             _itdlController.Stop();
+            CopVm.ClearSessionState();
             await _missionDb.CloseAsync();
             LogVm.ClearSessionState();
             Interlocked.Exchange(ref _itdlInitialized, 0);
@@ -412,6 +422,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             _itdlController.Stop();
             ChatVm.ClearSessionState();
+            CopVm.ClearSessionState();
             await _missionDb.PurgeActiveMissionAsync();
             _planRegistry.ClearPlan();
             LogVm.ClearSessionState();
