@@ -1,14 +1,46 @@
-﻿using CommunityToolkit.Mvvm.ComponentModel;
+﻿using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using SICOTAM.Persistence.Catalogs;
 using SICOTAM.Services;
 
 namespace SICOTAM.ViewModels;
 
+public enum SettingsTab
+{
+    Network,
+    Catalogs
+}
+
+public sealed record CatalogOption(
+    TacticalCatalogType Type,
+    string DisplayName,
+    string CharsetLabel);
+
 public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly INetworkSettingsService _networkSettings;
+    private readonly ITacticalCatalogService _catalogService;
     private readonly IAppNavigationService _navigationService;
 
+    // --- Navegación por pestañas inferiores ---
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsNetworkTabSelected))]
+    [NotifyPropertyChangedFor(nameof(IsCatalogsTabSelected))]
+    [NotifyPropertyChangedFor(nameof(ActiveTabSubtitle))]
+    private SettingsTab _activeTab = SettingsTab.Network;
+
+    public bool IsNetworkTabSelected => ActiveTab == SettingsTab.Network;
+    public bool IsCatalogsTabSelected => ActiveTab == SettingsTab.Catalogs;
+
+    public string ActiveTabSubtitle => ActiveTab switch
+    {
+        SettingsTab.Network => "Parámetros de Red ITDL (UDP Multicast)",
+        SettingsTab.Catalogs => "Catálogos Tácticos Doctrinales (catalogs.db)",
+        _ => "Configuración General"
+    };
+
+    // --- Pestaña 1: Red ITDL (candado independiente) ---
     [ObservableProperty]
     private string _multicastAddress = string.Empty;
 
@@ -24,46 +56,145 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
     [NotifyCanExecuteChangedFor(nameof(ResetDefaultsCommand))]
-    private bool _isEditingEnabled;
+    private bool _isNetworkEditingEnabled;
 
     [ObservableProperty]
-    private string _statusMessage = "Parámetros bloqueados (solo lectura). Marca la casilla para editar.";
+    private string _statusMessage = "Parámetros de red bloqueados. Marca la casilla para editar.";
 
     [ObservableProperty]
     private bool _hasError;
 
+    // --- Pestaña 2: Catálogos tácticos (candado independiente) ---
+    public IReadOnlyList<CatalogOption> CatalogOptions { get; }
+
+    public ObservableCollection<string> SelectedCatalogItems { get; } = [];
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(AddCatalogItemCommand))]
+    private CatalogOption? _selectedCatalogOption;
+
+    [ObservableProperty]
+    private string _selectedCatalogSummary = "Cargando catálogos...";
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(AddCatalogItemCommand))]
+    private bool _isCatalogEditingEnabled;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(AddCatalogItemCommand))]
+    private string _newCatalogDescription = string.Empty;
+
+    [ObservableProperty]
+    private string _normalizedPreview = "--";
+
+    [ObservableProperty]
+    private string _hashHexPreview = "--";
+
+    [ObservableProperty]
+    private string _catalogStatusMessage = "Alta de catálogos bloqueada. Marca la casilla para agregar registros.";
+
+    [ObservableProperty]
+    private bool _catalogHasError;
+
     public SettingsViewModel(
         INetworkSettingsService networkSettings,
+        ITacticalCatalogService catalogService,
         IAppNavigationService navigationService)
     {
         _networkSettings = networkSettings ?? throw new ArgumentNullException(nameof(networkSettings));
+        _catalogService = catalogService ?? throw new ArgumentNullException(nameof(catalogService));
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
 
+        CatalogOptions =
+        [
+            CreateOption(TacticalCatalogType.ClassPoi),
+            CreateOption(TacticalCatalogType.ClassAoi),
+            CreateOption(TacticalCatalogType.TypeAoi),
+            CreateOption(TacticalCatalogType.ClassTrack),
+            CreateOption(TacticalCatalogType.TrackIdentity),
+            CreateOption(TacticalCatalogType.DimencionBatalla),
+            CreateOption(TacticalCatalogType.FuenteTrack),
+            CreateOption(TacticalCatalogType.FuentePoiAoi),
+            CreateOption(TacticalCatalogType.NameRolEdt),
+            CreateOption(TacticalCatalogType.FuentePvlo),
+            CreateOption(TacticalCatalogType.RolSistema)
+        ];
+
+        _selectedCatalogOption = CatalogOptions[0];
         LoadFieldsFromSettings();
     }
 
-    partial void OnIsEditingEnabledChanged(bool value)
+    public async Task EnsureCatalogsLoadedAsync()
+    {
+        await _catalogService.InitializeAsync();
+        RefreshSelectedCatalogList();
+        UpdateHashPreview();
+    }
+
+    [RelayCommand]
+    private void SelectTab(string? tabName)
+    {
+        if (Enum.TryParse<SettingsTab>(tabName, ignoreCase: true, out var target))
+        {
+            ActiveTab = target;
+        }
+    }
+
+    partial void OnIsNetworkEditingEnabledChanged(bool value)
     {
         HasError = false;
 
         if (value)
         {
-            StatusMessage = "Edición habilitada. Modifica los valores y pulsa GUARDAR.";
+            StatusMessage = "Edición de red habilitada. Modifica los valores y pulsa GUARDAR RED.";
         }
         else
         {
             LoadFieldsFromSettings();
-            StatusMessage = "Parámetros bloqueados (solo lectura). Marca la casilla para editar.";
+            StatusMessage = "Parámetros de red bloqueados. Marca la casilla para editar.";
         }
     }
 
-    [RelayCommand]
-    private void ToggleEditing()
+    partial void OnIsCatalogEditingEnabledChanged(bool value)
     {
-        IsEditingEnabled = !IsEditingEnabled;
+        CatalogHasError = false;
+
+        if (value)
+        {
+            CatalogStatusMessage = "Alta de catálogos habilitada. Escribe la descripción y pulsa AGREGAR.";
+        }
+        else
+        {
+            NewCatalogDescription = string.Empty;
+            CatalogStatusMessage = "Alta de catálogos bloqueada. Marca la casilla para agregar registros.";
+        }
     }
 
-    [RelayCommand(CanExecute = nameof(IsEditingEnabled))]
+    partial void OnSelectedCatalogOptionChanged(CatalogOption? value)
+    {
+        CatalogHasError = false;
+        RefreshSelectedCatalogList();
+        UpdateHashPreview();
+    }
+
+    partial void OnNewCatalogDescriptionChanged(string value)
+    {
+        UpdateHashPreview();
+    }
+
+    [RelayCommand]
+    private void ToggleNetworkEditing()
+    {
+        IsNetworkEditingEnabled = !IsNetworkEditingEnabled;
+    }
+
+    [RelayCommand]
+    private void ToggleCatalogEditing()
+    {
+        IsCatalogEditingEnabled = !IsCatalogEditingEnabled;
+    }
+
+    [RelayCommand(CanExecute = nameof(IsNetworkEditingEnabled))]
     private void Save()
     {
         HasError = false;
@@ -101,18 +232,44 @@ public sealed partial class SettingsViewModel : ObservableObject
             return;
         }
 
-        IsEditingEnabled = false;
+        IsNetworkEditingEnabled = false;
         HasError = false;
         StatusMessage = "Configuración ITDL guardada correctamente.";
     }
 
-    [RelayCommand(CanExecute = nameof(IsEditingEnabled))]
+    [RelayCommand(CanExecute = nameof(IsNetworkEditingEnabled))]
     private void ResetDefaults()
     {
         _networkSettings.ResetToDefaults();
-        IsEditingEnabled = false;
+        IsNetworkEditingEnabled = false;
         HasError = false;
         StatusMessage = "Valores ITDL restaurados a fábrica (239.168.20.2:5005 | TTL 32 | HB 1000 ms).";
+    }
+
+    private bool CanAddCatalogItem() =>
+        IsCatalogEditingEnabled &&
+        SelectedCatalogOption is not null &&
+        !string.IsNullOrWhiteSpace(NewCatalogDescription);
+
+    [RelayCommand(CanExecute = nameof(CanAddCatalogItem))]
+    private async Task AddCatalogItemAsync()
+    {
+        if (SelectedCatalogOption is null)
+            return;
+
+        var result = await _catalogService.AddCustomItemAsync(
+            SelectedCatalogOption.Type,
+            NewCatalogDescription);
+
+        CatalogHasError = !result.Success;
+        CatalogStatusMessage = result.Message;
+
+        if (result.Success)
+        {
+            NewCatalogDescription = string.Empty;
+            RefreshSelectedCatalogList();
+            UpdateHashPreview();
+        }
     }
 
     [RelayCommand]
@@ -128,4 +285,58 @@ public sealed partial class SettingsViewModel : ObservableObject
         TtlText = opt.MulticastTtl.ToString();
         HeartbeatIntervalText = opt.HeartbeatIntervalMs.ToString();
     }
+
+    private void RefreshSelectedCatalogList()
+    {
+        if (SelectedCatalogOption is null || !_catalogService.IsInitialized)
+            return;
+
+        IReadOnlyList<TacticalCatalogItem> items = _catalogService.GetItems(SelectedCatalogOption.Type);
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            SelectedCatalogItems.Clear();
+            foreach (var item in items)
+            {
+                string originTag = item.IsCustom ? "[LOCAL]" : "[BASE]";
+                SelectedCatalogItems.Add($"• {item.Descripcion} {originTag}");
+            }
+
+            string parityLabel = _catalogService.ParityVerified ? "PARIDAD OK" : "REVISAR PARIDAD";
+            SelectedCatalogSummary =
+                $"{items.Count} registros | {SelectedCatalogOption.CharsetLabel} | {parityLabel}";
+        });
+    }
+
+    private void UpdateHashPreview()
+    {
+        if (SelectedCatalogOption is null || string.IsNullOrWhiteSpace(NewCatalogDescription))
+        {
+            NormalizedPreview = "--";
+            HashHexPreview = "--";
+            return;
+        }
+
+        if (_catalogService.TryComputeHash(
+                SelectedCatalogOption.Type,
+                NewCatalogDescription,
+                out string normalized,
+                out _,
+                out string hashHex,
+                out string errorMessage))
+        {
+            NormalizedPreview = $"{normalized} ({SelectedCatalogOption.CharsetLabel})";
+            HashHexPreview = hashHex;
+            CatalogHasError = false;
+        }
+        else
+        {
+            NormalizedPreview = errorMessage;
+            HashHexPreview = "--";
+            CatalogHasError = true;
+        }
+    }
+
+    private static CatalogOption CreateOption(TacticalCatalogType type) =>
+        new(type, type.GetDisplayName(), type.GetCharsetLabel());
 }

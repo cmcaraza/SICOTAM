@@ -34,4 +34,6 @@ public sealed class NoOpItdlBackgroundService : IItdlBackgroundService
         IsRunning = false;
         System.Diagnostics.Debug.WriteLine("[ItdlBackgroundService-NoOp] Detenido.");
     }
+
+    public event Action? TaskRemoved { add { } remove { } }
 }

@@ -12,4 +12,9 @@ public interface IAppNavigationService
         string message,
         string accept = "Confirmar",
         string cancel = "Cancelar");
+
+    Task<string?> ShowActionSheetAsync(string title, string cancel, params string[] buttons);
+
+
+
 }

@@ -2,6 +2,8 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SICOTAM.Models;
+using SICOTAM.Persistence;
+using SICOTAM.Persistence.Catalogs;
 using SICOTAM.Protocol;
 using SICOTAM.Services;
 
@@ -15,11 +17,15 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly IItdlController _itdlController;
     private readonly IAppNavigationService _navigationService;
     private readonly ITacticalLogService _logService;
+    private readonly IMissionDatabaseService _missionDb;
+    private readonly ITacticalCatalogService _catalogService;
     private int _itdlInitialized;
 
     public MapViewModel MapVm { get; }
     public ChatViewModel ChatVm { get; }
     public LogViewModel LogVm { get; }
+    public CopViewModel CopVm { get; }
+    public DrawingViewModel DrawingVm { get; }
 
     [ObservableProperty]
     private string _missionSummaryText = "FOLIO: -- | ID: Detectando... | NODOS: 0";
@@ -134,29 +140,50 @@ public sealed partial class MainViewModel : ObservableObject
         MapViewModel mapVm,
         ChatViewModel chatVm,
         LogViewModel logVm,
+        CopViewModel copVm,
+        DrawingViewModel drawingVm,
         IPlanComnsRegistry planRegistry,
         IPlanComnsPickerService pickerService,
         IPlanComnsLoader planLoader,
         IItdlController itdlController,
         IAppNavigationService navigationService,
-        ITacticalLogService logService)
+        ITacticalLogService logService,
+        IMissionDatabaseService missionDb,
+        ITacticalCatalogService catalogService,
+        IItdlBackgroundService backgroundService)
     {
         MapVm = mapVm ?? throw new ArgumentNullException(nameof(mapVm));
         ChatVm = chatVm ?? throw new ArgumentNullException(nameof(chatVm));
         LogVm = logVm ?? throw new ArgumentNullException(nameof(logVm));
+        CopVm = copVm ?? throw new ArgumentNullException(nameof(copVm));
+        DrawingVm = drawingVm ?? throw new ArgumentNullException(nameof(drawingVm));
         _planRegistry = planRegistry ?? throw new ArgumentNullException(nameof(planRegistry));
         _pickerService = pickerService ?? throw new ArgumentNullException(nameof(pickerService));
         _planLoader = planLoader ?? throw new ArgumentNullException(nameof(planLoader));
         _itdlController = itdlController ?? throw new ArgumentNullException(nameof(itdlController));
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
         _logService = logService ?? throw new ArgumentNullException(nameof(logService));
+        _missionDb = missionDb ?? throw new ArgumentNullException(nameof(missionDb));
+        _catalogService = catalogService ?? throw new ArgumentNullException(nameof(catalogService));
 
+        ArgumentNullException.ThrowIfNull(backgroundService);
+        backgroundService.TaskRemoved += OnAndroidTaskRemoved;
         _itdlController.StatusChanged += OnItdlStatusChanged;
+        DrawingVm.MapPickModeChanged += OnDrawingMapPickModeChanged;
     }
 
     partial void OnActivePanelChanged(TacticalPanel value)
     {
         ChatVm.SetPanelOpen(value == TacticalPanel.Chat);
+        if (value == TacticalPanel.Drawing)
+        {
+            DrawingVm.EnsureCatalogsLoaded();
+        }
+        if (value != TacticalPanel.None)
+        {
+            CopVm.IsSummaryPanelOpen = false;
+            CopVm.IsRadialMenuOpen = false;
+        }
     }
 
     public async Task InitializeItdlAsync()
@@ -177,17 +204,31 @@ public sealed partial class MainViewModel : ObservableObject
 
             _logService.Log(
                 "PLAN",
-                $"Activo en RAM ({_planRegistry.ActivePlanFileName}) | " +
-                $"Folio: {_planRegistry.ActiveFolio} | " +
-                $"Nodos: {_planRegistry.NodeCount} | " +
-                $"KDF: {_planRegistry.ActiveAlgorithm}");
+                $"Plan activo | Folio: {_planRegistry.ActiveFolio} | Nodos: {_planRegistry.NodeCount} | KDF: {_planRegistry.ActiveAlgorithm}");
 
+            // 1. Inicializar catálogos doctrinales (catalogs.db)
+            await _catalogService.InitializeAsync();
+            DrawingVm.EnsureCatalogsLoaded();
+
+            // 2. Abrir base cifrada por Folio (SQLCipher) y restaurar Chat + COP
+            byte[]? missionKey = _planRegistry.GetActiveMissionKey();
+            if (missionKey is not null)
+            {
+                bool dbReady = await _missionDb.OpenMissionAsync(_planRegistry.ActiveFolio, missionKey);
+                if (dbReady)
+                {
+                    await ChatVm.LoadHistoryAsync();
+                    await CopVm.LoadFromMissionDbAsync();
+                }
+            }
+
+            // 3. Arrancar enlace táctico ITDL
             await _itdlController.StartAsync();
             RefreshMissionSummary();
         }
         catch (Exception ex)
         {
-            _logService.Log("ERROR", $"Error iniciando ITDL: {ex.Message}");
+            _logService.Log("ERROR", $"Error iniciando sesión táctica: {ex.Message}");
         }
     }
 
@@ -227,7 +268,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             SelectedLinkMode = mode;
             HudModeBadge = mode;
-            _logService.Log("ENLACE", $"Modo seleccionado en UI: {mode}");
+            _logService.Log("ENLACE", $"Modo seleccionado: {mode}");
         }
     }
 
@@ -237,7 +278,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (source is "Internal" or "External")
         {
             SelectedGpsSource = source;
-            _logService.Log("GPS", $"Fuente seleccionada en UI: {source}");
+            _logService.Log("GPS", $"Fuente seleccionada: {source}");
         }
     }
 
@@ -257,7 +298,7 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 PlanRotationStatus = picked.Cancelled
                     ? "Rotación cancelada. Se mantiene el plan vigente."
-                    : picked.ErrorMessage;
+                    : (picked.ErrorMessage ?? "No se pudo leer el archivo seleccionado.");
                 return;
             }
 
@@ -268,9 +309,10 @@ public sealed partial class MainViewModel : ObservableObject
 
             if (!loadResult.Success)
             {
-                PlanRotationStatus = $"Plan rechazado: {loadResult.ErrorMessage}";
-                _logService.Log("PLAN", $"Rotación rechazada: {loadResult.ErrorMessage}");
-                await _navigationService.ShowMessageAsync("Plan rechazado", loadResult.ErrorMessage);
+                string errorDetail = loadResult.ErrorMessage ?? "Plan de comunicaciones inválido.";
+                PlanRotationStatus = $"Plan rechazado: {errorDetail}";
+                _logService.Log("PLAN", $"Rotación rechazada: {errorDetail}");
+                await _navigationService.ShowMessageAsync("Plan rechazado", errorDetail);
                 return;
             }
 
@@ -300,6 +342,8 @@ public sealed partial class MainViewModel : ObservableObject
                 return;
             }
 
+            string previousFolio = _planRegistry.ActiveFolio;
+
             bool committed = _planRegistry.LoadPlan(loadResult, picked.FileName);
             if (!committed)
             {
@@ -307,13 +351,23 @@ public sealed partial class MainViewModel : ObservableObject
                 return;
             }
 
-            // Paso 2B: re-cifrar aquí la base SQLCipher activa con la nueva MissionKey
+            byte[]? newMissionKey = _planRegistry.GetActiveMissionKey();
+            if (newMissionKey is not null)
+            {
+                bool rotatedDb = await _missionDb.RotateMissionKeyAsync(loadResult.FolioSanitizado, newMissionKey);
+                if (rotatedDb && !string.Equals(previousFolio, loadResult.FolioSanitizado, StringComparison.OrdinalIgnoreCase))
+                {
+                    await ChatVm.LoadHistoryAsync();
+                    await CopVm.LoadFromMissionDbAsync();
+                }
+            }
+
             await _itdlController.StartAsync();
 
             PlanRotationStatus = $"Rotación exitosa | Folio: {loadResult.FolioSanitizado} ({loadResult.Nodes.Count} nodos)";
             _logService.Log(
                 "PLAN",
-                $"ROTACIÓN EN CALIENTE | Archivo: {picked.FileName} | Folio: {loadResult.FolioSanitizado} | Nodos: {loadResult.Nodes.Count}");
+                $"ROTACIÓN EN CALIENTE | Folio: {loadResult.FolioSanitizado} | Nodos: {loadResult.Nodes.Count}");
             RefreshMissionSummary();
         }
         catch (Exception ex)
@@ -337,7 +391,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         bool confirmed = await _navigationService.ShowConfirmationAsync(
             "Finalizar sesión",
-            "Se detendrá el enlace ITDL y volverás a la pantalla de inicio. Los datos de misión se conservarán para reanudar tras cambio de batería.",
+            "Se detendrá el enlace ITDL y volverás a la pantalla de inicio. La BD cifrada de la misión se conservará para reanudar tras cambio de batería.",
             "Salir",
             "Cancelar");
 
@@ -348,6 +402,9 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             _itdlController.Stop();
+            CopVm.ClearSessionState();
+            DrawingVm.ResetSessionState();
+            await _missionDb.CloseAsync();
             LogVm.ClearSessionState();
             Interlocked.Exchange(ref _itdlInitialized, 0);
             ActivePanel = TacticalPanel.None;
@@ -364,7 +421,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         bool confirmed = await _navigationService.ShowConfirmationAsync(
             "PURGA TÁCTICA DE MISIÓN",
-            "Esta acción detendrá el enlace ITDL, borrará el historial en memoria y eliminará los datos locales de la misión.\n\n¿Confirmas purgar todo?",
+            "Esta acción detendrá el enlace ITDL, eliminará la BD cifrada de este Folio y limpiará las llaves de memoria RAM.\n\n¿Confirmas purgar todo?",
             "SÍ, PURGAR",
             "Cancelar");
 
@@ -376,8 +433,11 @@ public sealed partial class MainViewModel : ObservableObject
         {
             _itdlController.Stop();
             ChatVm.ClearSessionState();
+            CopVm.ClearSessionState();
+            DrawingVm.ResetSessionState();
+            await _missionDb.PurgeActiveMissionAsync();
+            _planRegistry.ClearPlan();
             LogVm.ClearSessionState();
-            // Paso 2B: eliminar aquí la base SQLCipher del Folio activo
             Interlocked.Exchange(ref _itdlInitialized, 0);
             ActivePanel = TacticalPanel.None;
             _navigationService.NavigateToStartPage();
@@ -386,6 +446,32 @@ public sealed partial class MainViewModel : ObservableObject
         {
             IsBusy = false;
         }
+    }
+
+    private void OnDrawingMapPickModeChanged(bool isPicking)
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            ActivePanel = isPicking ? TacticalPanel.None : TacticalPanel.Drawing;
+        });
+    }
+
+    private void OnAndroidTaskRemoved()
+    {
+        Interlocked.Exchange(ref _itdlInitialized, 0);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                _itdlController.Stop();
+                await _missionDb.CloseAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[MainViewModel] Error en cierre por TaskRemoved: {ex.Message}");
+            }
+        });
     }
 
     private void OnItdlStatusChanged(string _) => RefreshMissionSummary();

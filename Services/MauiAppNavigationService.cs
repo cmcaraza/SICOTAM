@@ -85,4 +85,20 @@ public sealed class MauiAppNavigationService : IAppNavigationService
         return await MainThread.InvokeOnMainThreadAsync(() =>
             currentPage.DisplayAlert(title, message, accept, cancel));
     }
+
+    public async Task<string?> ShowActionSheetAsync(string title, string cancel, params string[] buttons)
+    {
+        Page? currentPage = Application.Current?.Windows.FirstOrDefault()?.Page;
+        if (currentPage is null)
+            return null;
+
+        return await MainThread.InvokeOnMainThreadAsync(() =>
+            currentPage.DisplayActionSheet(title, cancel, destruction: null, buttons));
+    }
+
+
+
+
+
+
 }

@@ -3,15 +3,18 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Itzamna.Itdl;
+using SICOTAM.Persistence;
+using SICOTAM.Persistence.Entities;
 using SICOTAM.Protocol;
-using SICOTAM.Services;
 
 namespace SICOTAM.ViewModels;
 
 public partial class ChatViewModel : ObservableObject
 {
+    private const int RecentHistoryLimit = 15;
+
     private readonly IItdlController _itdlController;
-    private readonly ITacticalLogService _logService;
+    private readonly IMissionDatabaseService _missionDb;
     private readonly ConcurrentDictionary<string, (string NameCpa, DateTime LastSeenUtc)> _onlineNodes =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -34,13 +37,32 @@ public partial class ChatViewModel : ObservableObject
 
     public bool HasUnreadMessages => UnreadCount > 0;
 
-    public ChatViewModel(IItdlController itdlController, ITacticalLogService logService)
+    public ChatViewModel(IItdlController itdlController, IMissionDatabaseService missionDb)
     {
         _itdlController = itdlController ?? throw new ArgumentNullException(nameof(itdlController));
-        _logService = logService ?? throw new ArgumentNullException(nameof(logService));
+        _missionDb = missionDb ?? throw new ArgumentNullException(nameof(missionDb));
 
         _itdlController.HeartbeatReceived += OnHeartbeatReceived;
         _itdlController.ChatReceived += OnChatReceived;
+        _itdlController.ChatSent += OnChatSent;
+    }
+
+    public async Task LoadHistoryAsync()
+    {
+        IReadOnlyList<ChatMessageEntity> history =
+            await _missionDb.GetRecentChatMessagesAsync(RecentHistoryLimit).ConfigureAwait(false);
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            Messages.Clear();
+            UnreadCount = 0;
+
+            foreach (var msg in history)
+            {
+                string ts = FormatTimestamp(msg.TimestampMs);
+                Messages.Add($"[{ts}] {msg.SenderName}: {msg.Mensaje}");
+            }
+        });
     }
 
     public void SetPanelOpen(bool isOpen)
@@ -75,18 +97,10 @@ public partial class ChatViewModel : ObservableObject
         OutgoingMessage = string.Empty;
 
         bool sent = await _itdlController.SendChatAsync(text);
-        var ts = DateTime.Now.ToString("HH:mm:ss");
-
-        if (sent)
+        if (!sent)
         {
-            string localTag = _itdlController.LocalNameCpa ?? "LOCAL";
-            Messages.Add($"[{ts}] {localTag}: {text}");
-            _logService.Log("TX-CHAT", $"Enviado por {localTag} | {text.Length} chars");
-        }
-        else
-        {
+            var ts = DateTime.Now.ToString("HH:mm:ss");
             Messages.Add($"[{ts}] [NO ENVIADO] Enlace ITDL inactivo.");
-            _logService.Log("TX-ERR", "Intento de envio de chat con enlace ITDL inactivo.");
         }
     }
 
@@ -96,11 +110,24 @@ public partial class ChatViewModel : ObservableObject
         RefreshOnlineNodes();
     }
 
-    private void OnChatReceived(string nameCpa, string senderIp, TacticalChat chat)
+    private void OnChatSent(string localName, TacticalChat chat)
     {
+        _ = _missionDb.SaveChatMessageAsync(chat, localName, isOutgoing: true);
+
         MainThread.BeginInvokeOnMainThread(() =>
         {
-            var ts = DateTime.Now.ToString("HH:mm:ss");
+            string ts = FormatTimestamp(chat.Timestamp);
+            Messages.Add($"[{ts}] {localName}: {chat.Mensaje}");
+        });
+    }
+
+    private void OnChatReceived(string nameCpa, string senderIp, TacticalChat chat)
+    {
+        _ = _missionDb.SaveChatMessageAsync(chat, nameCpa, isOutgoing: false);
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            string ts = FormatTimestamp(chat.Timestamp);
             Messages.Add($"[{ts}] {nameCpa}: {chat.Mensaje}");
 
             if (!_isPanelOpen)
@@ -123,5 +150,13 @@ public partial class ChatViewModel : ObservableObject
             OnlineNodesCount = count;
             OnlineNodesSummary = summary;
         });
+    }
+
+    private static string FormatTimestamp(long timestampMs)
+    {
+        if (timestampMs <= 0)
+            return DateTime.Now.ToString("HH:mm:ss");
+
+        return DateTimeOffset.FromUnixTimeMilliseconds(timestampMs).ToLocalTime().ToString("HH:mm:ss");
     }
 }

@@ -1,4 +1,5 @@
-﻿using SICOTAM.Models;
+﻿using System.Security.Cryptography;
+using SICOTAM.Models;
 
 namespace SICOTAM.Protocol;
 
@@ -10,11 +11,7 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
         string Algorithm,
         string FileName);
 
-    private PlanSnapshot _snapshot = new(
-        new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase),
-        string.Empty,
-        string.Empty,
-        string.Empty);
+    private PlanSnapshot _snapshot = CreateEmptySnapshot();
 
     public event Action<int>? PlanUpdated;
 
@@ -39,6 +36,13 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
             string.IsNullOrWhiteSpace(fileName) ? "Plan CSV" : fileName.Trim());
     }
 
+    public void ClearPlan()
+    {
+        PlanSnapshot previous = Interlocked.Exchange(ref _snapshot, CreateEmptySnapshot());
+        ZeroizeSnapshot(previous);
+        PlanUpdated?.Invoke(0);
+    }
+
     private bool CommitNodes(
         IEnumerable<TacticalNode> nodes,
         string folio,
@@ -61,13 +65,25 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
             return false;
 
         var nextSnapshot = new PlanSnapshot(nextMap, folio, algorithm, fileName);
-        Interlocked.Exchange(ref _snapshot, nextSnapshot);
+        PlanSnapshot previous = Interlocked.Exchange(ref _snapshot, nextSnapshot);
+        ZeroizeSnapshot(previous);
         PlanUpdated?.Invoke(nextMap.Count);
         return true;
     }
 
     public IReadOnlyCollection<TacticalNode> GetAllNodes() =>
         Volatile.Read(ref _snapshot).NodesByIp.Values.ToArray();
+
+    public byte[]? GetActiveMissionKey()
+    {
+        foreach (var node in Volatile.Read(ref _snapshot).NodesByIp.Values)
+        {
+            if (node.MissionKey is { Length: ItdlConstants.KeySizeBytes })
+                return node.MissionKey;
+        }
+
+        return null;
+    }
 
     public byte[]? GetMissionKeyForIp(string ipHost)
     {
@@ -111,5 +127,24 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
         }
 
         return "DESCONOCIDO";
+    }
+
+    private static PlanSnapshot CreateEmptySnapshot() =>
+        new(new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase),
+            string.Empty,
+            string.Empty,
+            string.Empty);
+
+    private static void ZeroizeSnapshot(PlanSnapshot snapshot)
+    {
+        var clearedBuffers = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
+        foreach (var node in snapshot.NodesByIp.Values)
+        {
+            if (node.MissionKey is { Length: > 0 } mk && clearedBuffers.Add(mk))
+                CryptographicOperations.ZeroMemory(mk);
+
+            if (node.P2pKey is { Length: > 0 } p2p && clearedBuffers.Add(p2p))
+                CryptographicOperations.ZeroMemory(p2p);
+        }
     }
 }

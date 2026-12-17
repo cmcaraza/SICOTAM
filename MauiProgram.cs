@@ -3,6 +3,8 @@ using SICOTAM.Protocol;
 using SICOTAM.Services;
 using SICOTAM.ViewModels;
 using SICOTAM.Views;
+using SICOTAM.Persistence;
+using SICOTAM.Persistence.Catalogs;
 
 using Microsoft.Extensions.Logging;
 using SkiaSharp.Views.Maui.Controls.Hosting;
@@ -30,6 +32,9 @@ namespace SICOTAM
             builder.Services.AddSingleton<IPlanComnsPickerService, MauiPlanComnsPickerService>();
             builder.Services.AddSingleton<IAppNavigationService, MauiAppNavigationService>();
             builder.Services.AddSingleton<ITacticalLogService, InMemoryTacticalLogService>();
+            builder.Services.AddSingleton<IMissionDatabaseService, SqlCipherMissionDatabaseService>();
+            builder.Services.AddSingleton<ITacticalCatalogService, SqliteTacticalCatalogService>();
+
 
             // ViewModels
             builder.Services.AddTransient<StartViewModel>();
@@ -38,12 +43,14 @@ namespace SICOTAM
             builder.Services.AddSingleton<ChatViewModel>();
             builder.Services.AddSingleton<LogViewModel>();
             builder.Services.AddSingleton<MainViewModel>();
+            builder.Services.AddSingleton<CopViewModel>();
+            builder.Services.AddSingleton<DrawingViewModel>();
 
             // Vistas
             builder.Services.AddTransient<SplashPage>();
             builder.Services.AddTransient<StartPage>();
             builder.Services.AddTransient<SettingsPage>();
-            builder.Services.AddSingleton<MainPage>();
+            builder.Services.AddTransient<MainPage>();
 
             // Derivación de llaves (SOLID - Strategy / DIP)
             builder.Services.AddSingleton<IItdlKeyDerivationService, Pbkdf2KeyDerivationService>();

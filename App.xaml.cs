@@ -1,20 +1,20 @@
 ﻿using SICOTAM.Views;
 
-namespace SICOTAM
+namespace SICOTAM;
+
+public partial class App : Application
 {
-    public partial class App : Application
+    private readonly IServiceProvider _serviceProvider;
+
+    public App(IServiceProvider serviceProvider)
     {
-        private readonly SplashPage _splashPage;
+        InitializeComponent();
+        _serviceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
+    }
 
-        public App(SplashPage splashPage)
-        {
-            InitializeComponent();
-            _splashPage = splashPage;
-        }
-
-        protected override Window CreateWindow(IActivationState? activationState)
-        {
-            return new Window(_splashPage);
-        }
+    protected override Window CreateWindow(IActivationState? activationState)
+    {
+        var splashPage = _serviceProvider.GetRequiredService<SplashPage>();
+        return new Window(splashPage);
     }
 }
