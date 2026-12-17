@@ -85,6 +85,78 @@
             </Grid>
         </Border>
 
+        <!-- CAPA 1B: Banner flotante al fijar coordenadas o trazar vértices AOI en el mapa -->
+        <Border VerticalOptions="Start"
+                HorizontalOptions="Fill"
+                Margin="8,66,8,0"
+                Padding="10,8"
+                BackgroundColor="#F21E3A8A"
+                Stroke="#60A5FA"
+                StrokeThickness="1.2"
+                StrokeShape="RoundRectangle 8"
+                IsVisible="{Binding DrawingVm.IsPickingMapPoint}">
+            <VerticalStackLayout Spacing="6">
+                <Label Text="{Binding DrawingVm.MapPickBannerText}"
+                       TextColor="White"
+                       FontSize="11"
+                       FontAttributes="Bold" />
+                <HorizontalStackLayout Spacing="6" HorizontalOptions="End">
+                    <Button Text="DESHACER"
+                            Command="{Binding DrawingVm.UndoLastAoiVertexCommand}"
+                            IsVisible="{Binding DrawingVm.IsMultiPointPicking}"
+                            BackgroundColor="#334155"
+                            TextColor="#FDE68A"
+                            FontSize="10"
+                            FontAttributes="Bold"
+                            HeightRequest="30"
+                            Padding="10,0"
+                            CornerRadius="6" />
+                    <Button Text="LISTO"
+                            Command="{Binding DrawingVm.FinishMapPointPickCommand}"
+                            IsVisible="{Binding DrawingVm.IsMultiPointPicking}"
+                            BackgroundColor="#166534"
+                            TextColor="White"
+                            FontSize="10"
+                            FontAttributes="Bold"
+                            HeightRequest="30"
+                            Padding="12,0"
+                            CornerRadius="6" />
+                    <Button Text="CANCELAR"
+                            Command="{Binding DrawingVm.CancelMapPointPickCommand}"
+                            BackgroundColor="#1E293B"
+                            TextColor="#FCA5A5"
+                            FontSize="10"
+                            FontAttributes="Bold"
+                            HeightRequest="30"
+                            Padding="10,0"
+                            CornerRadius="6" />
+                </HorizontalStackLayout>
+            </VerticalStackLayout>
+        </Border>
+
+        <!-- CAPA 1C: Aviso breve de confirmación / error tras transmitir por ITDL -->
+        <Border VerticalOptions="Start"
+                HorizontalOptions="Center"
+                Margin="12,68,12,0"
+                Padding="12,7"
+                BackgroundColor="#F014532D"
+                Stroke="#4ADE80"
+                StrokeThickness="1.2"
+                StrokeShape="RoundRectangle 8"
+                InputTransparent="True"
+                IsVisible="{Binding CopVm.HasTxFeedback}">
+            <Border.Triggers>
+                <DataTrigger TargetType="Border" Binding="{Binding CopVm.IsTxFeedbackError}" Value="True">
+                    <Setter Property="BackgroundColor" Value="#F07F1D1D" />
+                    <Setter Property="Stroke" Value="#F87171" />
+                </DataTrigger>
+            </Border.Triggers>
+            <Label Text="{Binding CopVm.TxFeedbackMessage}"
+                   TextColor="White"
+                   FontSize="11"
+                   FontAttributes="Bold" />
+        </Border>
+
         <!-- CAPA 2: Píldora inferior izquierda de coordenadas GPS -->
         <Border VerticalOptions="End"
                 HorizontalOptions="Start"
@@ -143,7 +215,7 @@
                     </Grid>
                 </Border>
 
-                <!-- 2. HERRAMIENTAS DE DIBUJO (POI / AOI) -->
+                <!-- 2. HERRAMIENTAS DE DIBUJO (TRAZA / POI / AOI) -->
                 <Border Grid.Row="0" Grid.Column="1"
                         Padding="4,9"
                         BackgroundColor="#111827"
@@ -205,7 +277,7 @@
                         <TapGestureRecognizer Command="{Binding TogglePanelCommand}" CommandParameter="Gps" />
                     </Border.GestureRecognizers>
                     <VerticalStackLayout Spacing="5" HorizontalOptions="Center" VerticalOptions="Center">
-                        <Path Data="M12 8c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm8.94 3c-.46-4.17-3.77-7.48-7.94-7.94V1c0-.55-.45-1-1-1s-1 .45-1 1v2.06C6.83 3.52 3.52 6.83 3.06 11H1c-.55 0-1 .45-1 1s.45 1 1 1h2.06c.46 4.17 3.77 7.48 7.94 7.94V23c0 .55.45 1 1 1s1-.45 1-1v-2.06c4.17-.46 7.48-3.77 7.94-7.94H23c0-.55.45-1 1-1s-.45-1-1-1h-2.06zM12 19c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z"
+                        <Path Data="M12 8c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm8.94 3c-.46-4.17-3.77-7.48-7.94-7.94V1c0-.55-.45-1-1-1s-1 .45-1 1v2.06C6.83 3.52 3.52 6.83 3.06 11H1c-.55 0-1 .45-1 1s.45 1 1 1h2.06c.46 4.17 3.77 7.48 7.94 7.94V23c0 .55.45 1 1 1s1-.45 1-1v-2.06c4.17-.46 7.48-3.77 7.94-7.94H23c0-.55-.45-1-1-1h-2.06zM12 19c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z"
                               Fill="#4ADE80" Aspect="Uniform" HeightRequest="22" WidthRequest="22" HorizontalOptions="Center" />
                         <Label Text="GPS" TextColor="#E2E8F0" FontSize="10" FontAttributes="Bold" HorizontalOptions="Center" />
                     </VerticalStackLayout>
@@ -366,23 +438,509 @@
                     </Grid>
                 </Grid>
 
-                <!-- 2. PANEL HERRAMIENTAS DE DIBUJO (POI / AOI) -->
+                <!-- 2. PANEL HERRAMIENTAS DE DIBUJO (TRAZA / POI / AOI) -->
                 <ScrollView Grid.Row="1" IsVisible="{Binding IsDrawingPanelOpen}">
                     <VerticalStackLayout Spacing="10">
-                        <Border Padding="12"
+
+                        <!-- Selector de tipo de objeto táctico -->
+                        <Grid ColumnDefinitions="*, *, *" ColumnSpacing="6">
+                            <Button Grid.Column="0"
+                                    Text="TRAZA"
+                                    Command="{Binding DrawingVm.SelectModeCommand}"
+                                    CommandParameter="Track"
+                                    HeightRequest="36"
+                                    FontSize="11"
+                                    FontAttributes="Bold"
+                                    CornerRadius="6"
+                                    BackgroundColor="#111827"
+                                    TextColor="#94A3B8">
+                                <Button.Triggers>
+                                    <DataTrigger TargetType="Button" Binding="{Binding DrawingVm.IsTrackMode}" Value="True">
+                                        <Setter Property="BackgroundColor" Value="#0369A1" />
+                                        <Setter Property="TextColor" Value="White" />
+                                    </DataTrigger>
+                                </Button.Triggers>
+                            </Button>
+
+                            <Button Grid.Column="1"
+                                    Text="POI"
+                                    Command="{Binding DrawingVm.SelectModeCommand}"
+                                    CommandParameter="Poi"
+                                    HeightRequest="36"
+                                    FontSize="11"
+                                    FontAttributes="Bold"
+                                    CornerRadius="6"
+                                    BackgroundColor="#111827"
+                                    TextColor="#94A3B8">
+                                <Button.Triggers>
+                                    <DataTrigger TargetType="Button" Binding="{Binding DrawingVm.IsPoiMode}" Value="True">
+                                        <Setter Property="BackgroundColor" Value="#B45309" />
+                                        <Setter Property="TextColor" Value="White" />
+                                    </DataTrigger>
+                                </Button.Triggers>
+                            </Button>
+
+                            <Button Grid.Column="2"
+                                    Text="AOI"
+                                    Command="{Binding DrawingVm.SelectModeCommand}"
+                                    CommandParameter="Aoi"
+                                    HeightRequest="36"
+                                    FontSize="11"
+                                    FontAttributes="Bold"
+                                    CornerRadius="6"
+                                    BackgroundColor="#111827"
+                                    TextColor="#94A3B8">
+                                <Button.Triggers>
+                                    <DataTrigger TargetType="Button" Binding="{Binding DrawingVm.IsAoiMode}" Value="True">
+                                        <Setter Property="BackgroundColor" Value="#991B1B" />
+                                        <Setter Property="TextColor" Value="White" />
+                                    </DataTrigger>
+                                </Button.Triggers>
+                            </Button>
+                        </Grid>
+
+                        <!-- Bloque común de coordenadas (visible solo en TRAZA y POI) -->
+                        <Border Padding="10"
                                 BackgroundColor="#111827"
                                 Stroke="#334155"
-                                StrokeShape="RoundRectangle 8">
-                            <VerticalStackLayout Spacing="6">
-                                <Label Text="CREACIÓN DE OBJETOS TÁCTICOS (POI / AOI)"
-                                       TextColor="#F59E0B"
-                                       FontSize="11"
-                                       FontAttributes="Bold" />
-                                <Label Text="Espacio reservado para el Bloque 3: alta rápida de Puntos de Interés (POI) y trazado de Áreas de Interés (AOI) sobre el mapa con envío por ITDL."
-                                       TextColor="#CBD5E1"
-                                       FontSize="12" />
+                                StrokeShape="RoundRectangle 8"
+                                IsVisible="{Binding DrawingVm.IsPointMode}">
+                            <VerticalStackLayout Spacing="8">
+                                <Button Text="MARCAR POSICIÓN EN EL MAPA"
+                                        Command="{Binding DrawingVm.StartMapPointPickCommand}"
+                                        BackgroundColor="#1E3A8A"
+                                        TextColor="#DBEAFE"
+                                        FontSize="12"
+                                        FontAttributes="Bold"
+                                        HeightRequest="40"
+                                        CornerRadius="6" />
+
+                                <Grid ColumnDefinitions="*, *" ColumnSpacing="6">
+                                    <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                        <Label Text="LATITUD (WGS-84)" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                        <Entry Text="{Binding DrawingVm.LatitudeText}"
+                                               Placeholder="19.742500"
+                                               PlaceholderColor="#64748B"
+                                               Keyboard="Numeric"
+                                               TextColor="White"
+                                               BackgroundColor="#0F172A"
+                                               FontSize="12" />
+                                    </VerticalStackLayout>
+                                    <VerticalStackLayout Grid.Column="1" Spacing="2">
+                                        <Label Text="LONGITUD (WGS-84)" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                        <Entry Text="{Binding DrawingVm.LongitudeText}"
+                                               Placeholder="-99.015200"
+                                               PlaceholderColor="#64748B"
+                                               Keyboard="Numeric"
+                                               TextColor="White"
+                                               BackgroundColor="#0F172A"
+                                               FontSize="12" />
+                                    </VerticalStackLayout>
+                                </Grid>
                             </VerticalStackLayout>
                         </Border>
+
+                        <!-- FORMULARIO A: TRAZA MANUAL -->
+                        <VerticalStackLayout Spacing="8" IsVisible="{Binding DrawingVm.IsTrackMode}">
+                            <Border Padding="10"
+                                    BackgroundColor="#111827"
+                                    Stroke="#334155"
+                                    StrokeShape="RoundRectangle 8">
+                                <VerticalStackLayout Spacing="8">
+                                    <Label Text="CALLSIGN / DISTINTIVO" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                    <Entry Text="{Binding DrawingVm.TrackCallSign}"
+                                           Placeholder="Ej. HALCON-01 / HOSTIL-1"
+                                           PlaceholderColor="#64748B"
+                                           TextColor="White"
+                                           BackgroundColor="#0F172A"
+                                           FontSize="12" />
+
+                                    <Grid ColumnDefinitions="*, *" ColumnSpacing="6">
+                                        <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                            <Label Text="IDENTIDAD" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                            <Picker ItemsSource="{Binding DrawingVm.TrackIdentityNames}"
+                                                    SelectedIndex="{Binding DrawingVm.SelectedTrackIdentityIndex}"
+                                                    TextColor="White"
+                                                    BackgroundColor="#0F172A"
+                                                    FontSize="12" />
+                                        </VerticalStackLayout>
+                                        <VerticalStackLayout Grid.Column="1" Spacing="2">
+                                            <Label Text="DIMENSIÓN" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                            <Picker ItemsSource="{Binding DrawingVm.TrackDimensionNames}"
+                                                    SelectedIndex="{Binding DrawingVm.SelectedTrackDimensionIndex}"
+                                                    TextColor="White"
+                                                    BackgroundColor="#0F172A"
+                                                    FontSize="12" />
+                                        </VerticalStackLayout>
+                                    </Grid>
+
+                                    <Label Text="CLASIFICACIÓN (class_track)" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                    <Picker ItemsSource="{Binding DrawingVm.TrackClassNames}"
+                                            SelectedIndex="{Binding DrawingVm.SelectedTrackClassIndex}"
+                                            TextColor="White"
+                                            BackgroundColor="#0F172A"
+                                            FontSize="12" />
+
+                                    <Grid ColumnDefinitions="*, *, *" ColumnSpacing="6">
+                                        <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                            <Label Text="ALT (ft)" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                            <Entry Text="{Binding DrawingVm.TrackAltitudeText}"
+                                                   Keyboard="Numeric"
+                                                   TextColor="White"
+                                                   BackgroundColor="#0F172A"
+                                                   FontSize="12" />
+                                        </VerticalStackLayout>
+                                        <VerticalStackLayout Grid.Column="1" Spacing="2">
+                                            <Label Text="RUMBO (°)" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                            <Entry Text="{Binding DrawingVm.TrackCourseText}"
+                                                   Keyboard="Numeric"
+                                                   TextColor="White"
+                                                   BackgroundColor="#0F172A"
+                                                   FontSize="12" />
+                                        </VerticalStackLayout>
+                                        <VerticalStackLayout Grid.Column="2" Spacing="2">
+                                            <Label Text="VEL (kt)" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                            <Entry Text="{Binding DrawingVm.TrackSpeedText}"
+                                                   Keyboard="Numeric"
+                                                   TextColor="White"
+                                                   BackgroundColor="#0F172A"
+                                                   FontSize="12" />
+                                        </VerticalStackLayout>
+                                    </Grid>
+
+                                    <Label Text="OBSERVACIONES" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                    <Entry Text="{Binding DrawingVm.TrackDescription}"
+                                           Placeholder="Descripción táctica breve..."
+                                           PlaceholderColor="#64748B"
+                                           TextColor="White"
+                                           BackgroundColor="#0F172A"
+                                           FontSize="12" />
+                                </VerticalStackLayout>
+                            </Border>
+
+                            <Button Text="GUARDAR TRAZA (MANUAL)"
+                                    Command="{Binding DrawingVm.SaveManualTrackCommand}"
+                                    BackgroundColor="#166534"
+                                    TextColor="White"
+                                    FontSize="13"
+                                    FontAttributes="Bold"
+                                    HeightRequest="44"
+                                    CornerRadius="8" />
+                        </VerticalStackLayout>
+
+                        <!-- FORMULARIO B: POI MANUAL -->
+                        <VerticalStackLayout Spacing="8" IsVisible="{Binding DrawingVm.IsPoiMode}">
+                            <Border Padding="10"
+                                    BackgroundColor="#111827"
+                                    Stroke="#334155"
+                                    StrokeShape="RoundRectangle 8">
+                                <VerticalStackLayout Spacing="8">
+                                    <Label Text="NOMBRE DEL POI" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                    <Entry Text="{Binding DrawingVm.PoiName}"
+                                           Placeholder="Ej. BLOQUEO NORTE / HELIPUERTO"
+                                           PlaceholderColor="#64748B"
+                                           TextColor="White"
+                                           BackgroundColor="#0F172A"
+                                           FontSize="12" />
+
+                                    <Grid ColumnDefinitions="*, 100" ColumnSpacing="6">
+                                        <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                            <Label Text="CLASIFICACIÓN (class_POI)" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                            <Picker ItemsSource="{Binding DrawingVm.PoiClassNames}"
+                                                    SelectedIndex="{Binding DrawingVm.SelectedPoiClassIndex}"
+                                                    TextColor="White"
+                                                    BackgroundColor="#0F172A"
+                                                    FontSize="12" />
+                                        </VerticalStackLayout>
+                                        <VerticalStackLayout Grid.Column="1" Spacing="2">
+                                            <Label Text="ALT (m)" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                            <Entry Text="{Binding DrawingVm.PoiAltitudeText}"
+                                                   Keyboard="Numeric"
+                                                   TextColor="White"
+                                                   BackgroundColor="#0F172A"
+                                                   FontSize="12" />
+                                        </VerticalStackLayout>
+                                    </Grid>
+
+                                    <Label Text="DESCRIPCIÓN" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                    <Entry Text="{Binding DrawingVm.PoiDescription}"
+                                           Placeholder="Detalles del punto de interés..."
+                                           PlaceholderColor="#64748B"
+                                           TextColor="White"
+                                           BackgroundColor="#0F172A"
+                                           FontSize="12" />
+                                </VerticalStackLayout>
+                            </Border>
+
+                            <Button Text="GUARDAR POI (MANUAL)"
+                                    Command="{Binding DrawingVm.SaveManualPoiCommand}"
+                                    BackgroundColor="#B45309"
+                                    TextColor="White"
+                                    FontSize="13"
+                                    FontAttributes="Bold"
+                                    HeightRequest="44"
+                                    CornerRadius="8" />
+                        </VerticalStackLayout>
+
+                        <!-- FORMULARIO C: AOI MANUAL (CÍRCULO, POLÍGONO, POLILÍNEA) -->
+                        <VerticalStackLayout Spacing="8" IsVisible="{Binding DrawingVm.IsAoiMode}">
+
+                            <!-- Selector de geometría permitida (SIN rectángulo) -->
+                            <Grid ColumnDefinitions="*, *, *" ColumnSpacing="6">
+                                <Button Grid.Column="0"
+                                        Text="CÍRCULO"
+                                        Command="{Binding DrawingVm.SelectAoiShapeCommand}"
+                                        CommandParameter="Circle"
+                                        HeightRequest="34"
+                                        FontSize="10"
+                                        FontAttributes="Bold"
+                                        CornerRadius="6"
+                                        BackgroundColor="#111827"
+                                        TextColor="#94A3B8">
+                                    <Button.Triggers>
+                                        <DataTrigger TargetType="Button" Binding="{Binding DrawingVm.IsAoiCircleMode}" Value="True">
+                                            <Setter Property="BackgroundColor" Value="#991B1B" />
+                                            <Setter Property="TextColor" Value="White" />
+                                        </DataTrigger>
+                                    </Button.Triggers>
+                                </Button>
+
+                                <Button Grid.Column="1"
+                                        Text="POLÍGONO"
+                                        Command="{Binding DrawingVm.SelectAoiShapeCommand}"
+                                        CommandParameter="Polygon"
+                                        HeightRequest="34"
+                                        FontSize="10"
+                                        FontAttributes="Bold"
+                                        CornerRadius="6"
+                                        BackgroundColor="#111827"
+                                        TextColor="#94A3B8">
+                                    <Button.Triggers>
+                                        <DataTrigger TargetType="Button" Binding="{Binding DrawingVm.IsAoiPolygonMode}" Value="True">
+                                            <Setter Property="BackgroundColor" Value="#991B1B" />
+                                            <Setter Property="TextColor" Value="White" />
+                                        </DataTrigger>
+                                    </Button.Triggers>
+                                </Button>
+
+                                <Button Grid.Column="2"
+                                        Text="POLILÍNEA"
+                                        Command="{Binding DrawingVm.SelectAoiShapeCommand}"
+                                        CommandParameter="Polyline"
+                                        HeightRequest="34"
+                                        FontSize="10"
+                                        FontAttributes="Bold"
+                                        CornerRadius="6"
+                                        BackgroundColor="#111827"
+                                        TextColor="#94A3B8">
+                                    <Button.Triggers>
+                                        <DataTrigger TargetType="Button" Binding="{Binding DrawingVm.IsAoiPolylineMode}" Value="True">
+                                            <Setter Property="BackgroundColor" Value="#991B1B" />
+                                            <Setter Property="TextColor" Value="White" />
+                                        </DataTrigger>
+                                    </Button.Triggers>
+                                </Button>
+                            </Grid>
+
+                            <!-- Geometría 1: CÍRCULO (centro + radio en km) -->
+                            <Border Padding="10"
+                                    BackgroundColor="#111827"
+                                    Stroke="#334155"
+                                    StrokeShape="RoundRectangle 8"
+                                    IsVisible="{Binding DrawingVm.IsAoiCircleMode}">
+                                <VerticalStackLayout Spacing="8">
+                                    <Button Text="MARCAR CENTRO EN EL MAPA"
+                                            Command="{Binding DrawingVm.StartMapPointPickCommand}"
+                                            BackgroundColor="#1E3A8A"
+                                            TextColor="#DBEAFE"
+                                            FontSize="12"
+                                            FontAttributes="Bold"
+                                            HeightRequest="40"
+                                            CornerRadius="6" />
+
+                                    <Grid ColumnDefinitions="*, *" ColumnSpacing="6">
+                                        <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                            <Label Text="LAT CENTRO" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                            <Entry Text="{Binding DrawingVm.LatitudeText}"
+                                                   Placeholder="19.742500"
+                                                   PlaceholderColor="#64748B"
+                                                   Keyboard="Numeric"
+                                                   TextColor="White"
+                                                   BackgroundColor="#0F172A"
+                                                   FontSize="12" />
+                                        </VerticalStackLayout>
+                                        <VerticalStackLayout Grid.Column="1" Spacing="2">
+                                            <Label Text="LON CENTRO" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                            <Entry Text="{Binding DrawingVm.LongitudeText}"
+                                                   Placeholder="-99.015200"
+                                                   PlaceholderColor="#64748B"
+                                                   Keyboard="Numeric"
+                                                   TextColor="White"
+                                                   BackgroundColor="#0F172A"
+                                                   FontSize="12" />
+                                        </VerticalStackLayout>
+                                    </Grid>
+
+                                    <VerticalStackLayout Spacing="2">
+                                        <Label Text="RADIO EN KILÓMETROS (ej. 1.0 = 1 km | 0.500 = 500 m | 0.01 = 10 m)"
+                                               TextColor="#94A3B8"
+                                               FontSize="10"
+                                               FontAttributes="Bold" />
+                                        <Entry Text="{Binding DrawingVm.AoiRadiusKmText}"
+                                               Placeholder="0.500"
+                                               PlaceholderColor="#64748B"
+                                               Keyboard="Numeric"
+                                               TextColor="White"
+                                               BackgroundColor="#0F172A"
+                                               FontSize="12" />
+                                        <Label Text="{Binding DrawingVm.AoiRadiusPreviewText}"
+                                               TextColor="#7DD3FC"
+                                               FontSize="10" />
+                                    </VerticalStackLayout>
+                                </VerticalStackLayout>
+                            </Border>
+
+                            <!-- Geometría 2 y 3: POLÍGONO / POLILÍNEA (vértices por mapa o manual) -->
+                            <Border Padding="10"
+                                    BackgroundColor="#111827"
+                                    Stroke="#334155"
+                                    StrokeShape="RoundRectangle 8"
+                                    IsVisible="{Binding DrawingVm.IsAoiMultiPointMode}">
+                                <VerticalStackLayout Spacing="8">
+                                    <Button Text="{Binding DrawingVm.AoiPickActionLabel}"
+                                            Command="{Binding DrawingVm.StartMapPointPickCommand}"
+                                            BackgroundColor="#1E3A8A"
+                                            TextColor="#DBEAFE"
+                                            FontSize="11"
+                                            FontAttributes="Bold"
+                                            HeightRequest="40"
+                                            CornerRadius="6" />
+
+                                    <Label Text="{Binding DrawingVm.AoiVerticesSummary}"
+                                           TextColor="#FDE68A"
+                                           FontSize="11"
+                                           FontAttributes="Bold" />
+
+                                    <Grid ColumnDefinitions="*, *" ColumnSpacing="6">
+                                        <Button Grid.Column="0"
+                                                Text="DESHACER ÚLTIMO"
+                                                Command="{Binding DrawingVm.UndoLastAoiVertexCommand}"
+                                                BackgroundColor="#334155"
+                                                TextColor="#E2E8F0"
+                                                FontSize="10"
+                                                FontAttributes="Bold"
+                                                HeightRequest="34"
+                                                CornerRadius="6" />
+                                        <Button Grid.Column="1"
+                                                Text="LIMPIAR VÉRTICES"
+                                                Command="{Binding DrawingVm.ClearAoiVerticesCommand}"
+                                                BackgroundColor="#450A0A"
+                                                TextColor="#FCA5A5"
+                                                FontSize="10"
+                                                FontAttributes="Bold"
+                                                HeightRequest="34"
+                                                CornerRadius="6" />
+                                    </Grid>
+
+                                    <Label Text="O AGREGAR VÉRTICE MANUAL (WGS-84)"
+                                           TextColor="#94A3B8"
+                                           FontSize="10"
+                                           FontAttributes="Bold" />
+                                    <Grid ColumnDefinitions="*, *, Auto" ColumnSpacing="6">
+                                        <Entry Grid.Column="0"
+                                               Text="{Binding DrawingVm.AoiManualVertexLatText}"
+                                               Placeholder="Lat"
+                                               PlaceholderColor="#64748B"
+                                               Keyboard="Numeric"
+                                               TextColor="White"
+                                               BackgroundColor="#0F172A"
+                                               FontSize="11" />
+                                        <Entry Grid.Column="1"
+                                               Text="{Binding DrawingVm.AoiManualVertexLonText}"
+                                               Placeholder="Lon"
+                                               PlaceholderColor="#64748B"
+                                               Keyboard="Numeric"
+                                               TextColor="White"
+                                               BackgroundColor="#0F172A"
+                                               FontSize="11" />
+                                        <Button Grid.Column="2"
+                                                Text="+ PT"
+                                                Command="{Binding DrawingVm.AddManualAoiVertexCommand}"
+                                                BackgroundColor="#0369A1"
+                                                TextColor="White"
+                                                FontSize="11"
+                                                FontAttributes="Bold"
+                                                HeightRequest="38"
+                                                Padding="10,0"
+                                                CornerRadius="6" />
+                                    </Grid>
+                                </VerticalStackLayout>
+                            </Border>
+
+                            <!-- Datos doctrinales comunes del AOI -->
+                            <Border Padding="10"
+                                    BackgroundColor="#111827"
+                                    Stroke="#334155"
+                                    StrokeShape="RoundRectangle 8">
+                                <VerticalStackLayout Spacing="8">
+                                    <Label Text="CLASIFICACIÓN (class_AOI)" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                    <Picker ItemsSource="{Binding DrawingVm.AoiClassNames}"
+                                            SelectedIndex="{Binding DrawingVm.SelectedAoiClassIndex}"
+                                            TextColor="White"
+                                            BackgroundColor="#0F172A"
+                                            FontSize="12" />
+
+                                    <Grid ColumnDefinitions="*, *" ColumnSpacing="6">
+                                        <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                            <Label Text="ALT MÍN (ft)" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                            <Entry Text="{Binding DrawingVm.AoiMinAltText}"
+                                                   Keyboard="Numeric"
+                                                   TextColor="White"
+                                                   BackgroundColor="#0F172A"
+                                                   FontSize="12" />
+                                        </VerticalStackLayout>
+                                        <VerticalStackLayout Grid.Column="1" Spacing="2">
+                                            <Label Text="ALT MÁX (ft)" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                            <Entry Text="{Binding DrawingVm.AoiMaxAltText}"
+                                                   Keyboard="Numeric"
+                                                   TextColor="White"
+                                                   BackgroundColor="#0F172A"
+                                                   FontSize="12" />
+                                        </VerticalStackLayout>
+                                    </Grid>
+
+                                    <Label Text="DESCRIPCIÓN" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
+                                    <Entry Text="{Binding DrawingVm.AoiDescription}"
+                                           Placeholder="Detalles del área de interés..."
+                                           PlaceholderColor="#64748B"
+                                           TextColor="White"
+                                           BackgroundColor="#0F172A"
+                                           FontSize="12" />
+                                </VerticalStackLayout>
+                            </Border>
+
+                            <Button Text="GUARDAR AOI (MANUAL)"
+                                    Command="{Binding DrawingVm.SaveManualAoiCommand}"
+                                    BackgroundColor="#991B1B"
+                                    TextColor="White"
+                                    FontSize="13"
+                                    FontAttributes="Bold"
+                                    HeightRequest="44"
+                                    CornerRadius="8" />
+                        </VerticalStackLayout>
+
+                        <!-- Estado / feedback del formulario -->
+                        <Label Text="{Binding DrawingVm.StatusMessage}"
+                               TextColor="#86EFAC"
+                               FontSize="11"
+                               FontAttributes="Bold">
+                            <Label.Triggers>
+                                <DataTrigger TargetType="Label" Binding="{Binding DrawingVm.HasError}" Value="True">
+                                    <Setter Property="TextColor" Value="#FCA5A5" />
+                                </DataTrigger>
+                            </Label.Triggers>
+                        </Label>
+
                     </VerticalStackLayout>
                 </ScrollView>
 
@@ -819,7 +1377,7 @@
                    FontAttributes="Bold" />
         </Border>
 
-        <!-- CAPA 5: Ficha Táctica Rápida (se abre al tocar un Track, POI o AOI) -->
+        <!-- CAPA 5: Ficha Táctica Rápida (se abre desde DETALLES o el Resumen COP) -->
         <Border VerticalOptions="End"
                 HorizontalOptions="Fill"
                 MaximumWidthRequest="460"
@@ -843,6 +1401,10 @@
                                FontSize="11"
                                FontAttributes="Bold"
                                LineBreakMode="TailTruncation" />
+                        <Label Text="{Binding CopVm.SelectedObject.SourceBadge, StringFormat='ORIGEN: {0}'}"
+                               TextColor="#FDE68A"
+                               FontSize="10"
+                               FontAttributes="Bold" />
                     </VerticalStackLayout>
 
                     <Button Grid.Column="1"
@@ -877,26 +1439,37 @@
                            LineBreakMode="TailTruncation"
                            VerticalOptions="Center" />
 
-                    <Button Grid.Column="1"
-                            Text="ESTELA"
-                            Command="{Binding CopVm.ToggleActiveTrackTrailCommand}"
-                            IsVisible="{Binding CopVm.SelectedObject.CanShowTrail}"
-                            HeightRequest="32"
-                            Padding="10,0"
-                            FontSize="11"
-                            FontAttributes="Bold"
-                            CornerRadius="6"
-                            BackgroundColor="#1E293B"
-                            TextColor="#7DD3FC">
-                        <Button.Triggers>
-                            <DataTrigger TargetType="Button"
-                                         Binding="{Binding CopVm.IsActiveTrailVisible}"
-                                         Value="True">
-                                <Setter Property="BackgroundColor" Value="#0369A1" />
-                                <Setter Property="TextColor" Value="White" />
-                            </DataTrigger>
-                        </Button.Triggers>
-                    </Button>
+                    <HorizontalStackLayout Grid.Column="1" Spacing="6" VerticalOptions="Center">
+                        <Button Text="ESTELA"
+                                Command="{Binding CopVm.ToggleActiveTrackTrailCommand}"
+                                IsVisible="{Binding CopVm.SelectedObject.CanShowTrail}"
+                                HeightRequest="32"
+                                Padding="10,0"
+                                FontSize="11"
+                                FontAttributes="Bold"
+                                CornerRadius="6"
+                                BackgroundColor="#1E293B"
+                                TextColor="#7DD3FC">
+                            <Button.Triggers>
+                                <DataTrigger TargetType="Button"
+                                             Binding="{Binding CopVm.IsActiveTrailVisible}"
+                                             Value="True">
+                                    <Setter Property="BackgroundColor" Value="#0369A1" />
+                                    <Setter Property="TextColor" Value="White" />
+                                </DataTrigger>
+                            </Button.Triggers>
+                        </Button>
+
+                        <Button Text="TX ITDL"
+                                Command="{Binding CopVm.TransmitSelectedObjectCommand}"
+                                HeightRequest="32"
+                                Padding="10,0"
+                                FontSize="11"
+                                FontAttributes="Bold"
+                                CornerRadius="6"
+                                BackgroundColor="#166534"
+                                TextColor="White" />
+                    </HorizontalStackLayout>
                 </Grid>
             </Grid>
         </Border>
@@ -1010,25 +1583,60 @@
                     <CollectionView.ItemTemplate>
                         <DataTemplate x:DataType="models:CopTrackItem">
                             <Border Margin="0,3"
-                                    Padding="10,8"
+                                    Padding="10,8,4,8"
                                     BackgroundColor="#111827"
                                     Stroke="#334155"
                                     StrokeThickness="1"
                                     StrokeShape="RoundRectangle 8">
-                                <Border.GestureRecognizers>
-                                    <TapGestureRecognizer x:DataType="{x:Null}"
-                                                          Command="{Binding Source={RelativeSource AncestorType={x:Type vm:MainViewModel}}, Path=CopVm.FocusTrackCommand}"
-                                                          CommandParameter="{Binding .}" />
-                                </Border.GestureRecognizers>
-                                <VerticalStackLayout Spacing="2">
-                                    <Label Text="{Binding DisplayTitle}"
-                                           TextColor="White"
-                                           FontSize="13"
-                                           FontAttributes="Bold" />
-                                    <Label Text="{Binding Subtitle}"
-                                           TextColor="#7DD3FC"
-                                           FontSize="11" />
-                                </VerticalStackLayout>
+                                <Grid ColumnDefinitions="*, Auto" ColumnSpacing="4">
+                                    <Grid Grid.Column="0" ColumnDefinitions="*, Auto" ColumnSpacing="8">
+                                        <Grid.GestureRecognizers>
+                                            <TapGestureRecognizer x:DataType="{x:Null}"
+                                                                  Command="{Binding Source={RelativeSource AncestorType={x:Type vm:MainViewModel}}, Path=CopVm.FocusTrackCommand}"
+                                                                  CommandParameter="{Binding .}" />
+                                        </Grid.GestureRecognizers>
+                                        <VerticalStackLayout Grid.Column="0" Spacing="2" VerticalOptions="Center">
+                                            <Label Text="{Binding DisplayTitle}"
+                                                   TextColor="White"
+                                                   FontSize="13"
+                                                   FontAttributes="Bold" />
+                                            <Label Text="{Binding Subtitle}"
+                                                   TextColor="#7DD3FC"
+                                                   FontSize="11" />
+                                        </VerticalStackLayout>
+                                        <Border Grid.Column="1"
+                                                Padding="6,2"
+                                                VerticalOptions="Center"
+                                                BackgroundColor="#0C4A6E"
+                                                StrokeShape="RoundRectangle 4">
+                                            <Border.Triggers>
+                                                <DataTrigger TargetType="Border" Binding="{Binding IsManual}" Value="True">
+                                                    <Setter Property="BackgroundColor" Value="#78350F" />
+                                                </DataTrigger>
+                                                <DataTrigger TargetType="Border" Binding="{Binding IsTransmitted}" Value="True">
+                                                    <Setter Property="BackgroundColor" Value="#14532D" />
+                                                </DataTrigger>
+                                            </Border.Triggers>
+                                            <Label Text="{Binding SourceBadge}"
+                                                   TextColor="White"
+                                                   FontSize="9"
+                                                   FontAttributes="Bold" />
+                                        </Border>
+                                    </Grid>
+                                    <Button Grid.Column="1"
+                                            x:DataType="{x:Null}"
+                                            Text="⋮"
+                                            Command="{Binding Source={RelativeSource AncestorType={x:Type vm:MainViewModel}}, Path=CopVm.OpenTrackActionsCommand}"
+                                            CommandParameter="{Binding .}"
+                                            WidthRequest="34"
+                                            HeightRequest="36"
+                                            Padding="0"
+                                            FontSize="18"
+                                            FontAttributes="Bold"
+                                            BackgroundColor="Transparent"
+                                            TextColor="#CBD5E1"
+                                            VerticalOptions="Center" />
+                                </Grid>
                             </Border>
                         </DataTemplate>
                     </CollectionView.ItemTemplate>
@@ -1048,25 +1656,60 @@
                     <CollectionView.ItemTemplate>
                         <DataTemplate x:DataType="models:CopPoiItem">
                             <Border Margin="0,3"
-                                    Padding="10,8"
+                                    Padding="10,8,4,8"
                                     BackgroundColor="#111827"
                                     Stroke="#334155"
                                     StrokeThickness="1"
                                     StrokeShape="RoundRectangle 8">
-                                <Border.GestureRecognizers>
-                                    <TapGestureRecognizer x:DataType="{x:Null}"
-                                                          Command="{Binding Source={RelativeSource AncestorType={x:Type vm:MainViewModel}}, Path=CopVm.FocusPoiCommand}"
-                                                          CommandParameter="{Binding .}" />
-                                </Border.GestureRecognizers>
-                                <VerticalStackLayout Spacing="2">
-                                    <Label Text="{Binding DisplayTitle}"
-                                           TextColor="White"
-                                           FontSize="13"
-                                           FontAttributes="Bold" />
-                                    <Label Text="{Binding Subtitle}"
-                                           TextColor="#FDE68A"
-                                           FontSize="11" />
-                                </VerticalStackLayout>
+                                <Grid ColumnDefinitions="*, Auto" ColumnSpacing="4">
+                                    <Grid Grid.Column="0" ColumnDefinitions="*, Auto" ColumnSpacing="8">
+                                        <Grid.GestureRecognizers>
+                                            <TapGestureRecognizer x:DataType="{x:Null}"
+                                                                  Command="{Binding Source={RelativeSource AncestorType={x:Type vm:MainViewModel}}, Path=CopVm.FocusPoiCommand}"
+                                                                  CommandParameter="{Binding .}" />
+                                        </Grid.GestureRecognizers>
+                                        <VerticalStackLayout Grid.Column="0" Spacing="2" VerticalOptions="Center">
+                                            <Label Text="{Binding DisplayTitle}"
+                                                   TextColor="White"
+                                                   FontSize="13"
+                                                   FontAttributes="Bold" />
+                                            <Label Text="{Binding Subtitle}"
+                                                   TextColor="#FDE68A"
+                                                   FontSize="11" />
+                                        </VerticalStackLayout>
+                                        <Border Grid.Column="1"
+                                                Padding="6,2"
+                                                VerticalOptions="Center"
+                                                BackgroundColor="#0C4A6E"
+                                                StrokeShape="RoundRectangle 4">
+                                            <Border.Triggers>
+                                                <DataTrigger TargetType="Border" Binding="{Binding IsManual}" Value="True">
+                                                    <Setter Property="BackgroundColor" Value="#78350F" />
+                                                </DataTrigger>
+                                                <DataTrigger TargetType="Border" Binding="{Binding IsTransmitted}" Value="True">
+                                                    <Setter Property="BackgroundColor" Value="#14532D" />
+                                                </DataTrigger>
+                                            </Border.Triggers>
+                                            <Label Text="{Binding SourceBadge}"
+                                                   TextColor="White"
+                                                   FontSize="9"
+                                                   FontAttributes="Bold" />
+                                        </Border>
+                                    </Grid>
+                                    <Button Grid.Column="1"
+                                            x:DataType="{x:Null}"
+                                            Text="⋮"
+                                            Command="{Binding Source={RelativeSource AncestorType={x:Type vm:MainViewModel}}, Path=CopVm.OpenPoiActionsCommand}"
+                                            CommandParameter="{Binding .}"
+                                            WidthRequest="34"
+                                            HeightRequest="36"
+                                            Padding="0"
+                                            FontSize="18"
+                                            FontAttributes="Bold"
+                                            BackgroundColor="Transparent"
+                                            TextColor="#CBD5E1"
+                                            VerticalOptions="Center" />
+                                </Grid>
                             </Border>
                         </DataTemplate>
                     </CollectionView.ItemTemplate>
@@ -1086,25 +1729,60 @@
                     <CollectionView.ItemTemplate>
                         <DataTemplate x:DataType="models:CopAoiItem">
                             <Border Margin="0,3"
-                                    Padding="10,8"
+                                    Padding="10,8,4,8"
                                     BackgroundColor="#111827"
                                     Stroke="#334155"
                                     StrokeThickness="1"
                                     StrokeShape="RoundRectangle 8">
-                                <Border.GestureRecognizers>
-                                    <TapGestureRecognizer x:DataType="{x:Null}"
-                                                          Command="{Binding Source={RelativeSource AncestorType={x:Type vm:MainViewModel}}, Path=CopVm.FocusAoiCommand}"
-                                                          CommandParameter="{Binding .}" />
-                                </Border.GestureRecognizers>
-                                <VerticalStackLayout Spacing="2">
-                                    <Label Text="{Binding DisplayTitle}"
-                                           TextColor="White"
-                                           FontSize="13"
-                                           FontAttributes="Bold" />
-                                    <Label Text="{Binding Subtitle}"
-                                           TextColor="#FCA5A5"
-                                           FontSize="11" />
-                                </VerticalStackLayout>
+                                <Grid ColumnDefinitions="*, Auto" ColumnSpacing="4">
+                                    <Grid Grid.Column="0" ColumnDefinitions="*, Auto" ColumnSpacing="8">
+                                        <Grid.GestureRecognizers>
+                                            <TapGestureRecognizer x:DataType="{x:Null}"
+                                                                  Command="{Binding Source={RelativeSource AncestorType={x:Type vm:MainViewModel}}, Path=CopVm.FocusAoiCommand}"
+                                                                  CommandParameter="{Binding .}" />
+                                        </Grid.GestureRecognizers>
+                                        <VerticalStackLayout Grid.Column="0" Spacing="2" VerticalOptions="Center">
+                                            <Label Text="{Binding DisplayTitle}"
+                                                   TextColor="White"
+                                                   FontSize="13"
+                                                   FontAttributes="Bold" />
+                                            <Label Text="{Binding Subtitle}"
+                                                   TextColor="#FCA5A5"
+                                                   FontSize="11" />
+                                        </VerticalStackLayout>
+                                        <Border Grid.Column="1"
+                                                Padding="6,2"
+                                                VerticalOptions="Center"
+                                                BackgroundColor="#0C4A6E"
+                                                StrokeShape="RoundRectangle 4">
+                                            <Border.Triggers>
+                                                <DataTrigger TargetType="Border" Binding="{Binding IsManual}" Value="True">
+                                                    <Setter Property="BackgroundColor" Value="#78350F" />
+                                                </DataTrigger>
+                                                <DataTrigger TargetType="Border" Binding="{Binding IsTransmitted}" Value="True">
+                                                    <Setter Property="BackgroundColor" Value="#14532D" />
+                                                </DataTrigger>
+                                            </Border.Triggers>
+                                            <Label Text="{Binding SourceBadge}"
+                                                   TextColor="White"
+                                                   FontSize="9"
+                                                   FontAttributes="Bold" />
+                                        </Border>
+                                    </Grid>
+                                    <Button Grid.Column="1"
+                                            x:DataType="{x:Null}"
+                                            Text="⋮"
+                                            Command="{Binding Source={RelativeSource AncestorType={x:Type vm:MainViewModel}}, Path=CopVm.OpenAoiActionsCommand}"
+                                            CommandParameter="{Binding .}"
+                                            WidthRequest="34"
+                                            HeightRequest="36"
+                                            Padding="0"
+                                            FontSize="18"
+                                            FontAttributes="Bold"
+                                            BackgroundColor="Transparent"
+                                            TextColor="#CBD5E1"
+                                            VerticalOptions="Center" />
+                                </Grid>
                             </Border>
                         </DataTemplate>
                     </CollectionView.ItemTemplate>
@@ -1112,5 +1790,100 @@
 
             </Grid>
         </Border>
+
+        <!-- CAPA 7: Menú Radial tipo ATAK sobre el objeto tocado en el mapa -->
+        <Grid IsVisible="{Binding CopVm.IsRadialMenuOpen}">
+            <!-- Fondo transparente para cerrar al tocar fuera -->
+            <BoxView Color="Transparent">
+                <BoxView.GestureRecognizers>
+                    <TapGestureRecognizer Command="{Binding CopVm.CloseRadialMenuCommand}" />
+                </BoxView.GestureRecognizers>
+            </BoxView>
+
+            <Border x:Name="radialMenuContainer"
+                    VerticalOptions="Start"
+                    HorizontalOptions="Start"
+                    WidthRequest="224"
+                    Padding="10"
+                    BackgroundColor="#F20B1220"
+                    Stroke="#38BDF8"
+                    StrokeThickness="1.5"
+                    StrokeShape="RoundRectangle 22">
+                <VerticalStackLayout Spacing="8">
+                    <!-- Encabezado compacto del objeto tocado -->
+                    <Grid ColumnDefinitions="*, Auto" ColumnSpacing="6">
+                        <VerticalStackLayout Grid.Column="0" Spacing="0">
+                            <Label Text="{Binding CopVm.RadialMenuTitle}"
+                                   TextColor="White"
+                                   FontSize="12"
+                                   FontAttributes="Bold"
+                                   LineBreakMode="TailTruncation" />
+                            <Label Text="{Binding CopVm.RadialMenuSubtitle}"
+                                   TextColor="#94A3B8"
+                                   FontSize="10"
+                                   LineBreakMode="TailTruncation" />
+                        </VerticalStackLayout>
+                        <Border Grid.Column="1"
+                                Padding="5,2"
+                                VerticalOptions="Center"
+                                BackgroundColor="#1E293B"
+                                Stroke="#475569"
+                                StrokeThickness="0.8"
+                                StrokeShape="RoundRectangle 4">
+                            <Label Text="{Binding CopVm.RadialMenuSourceBadge}"
+                                   TextColor="#FDE68A"
+                                   FontSize="9"
+                                   FontAttributes="Bold" />
+                        </Border>
+                    </Grid>
+
+                    <!-- Botones radiales principales: DETALLES y TX ITDL -->
+                    <Grid ColumnDefinitions="*, *" ColumnSpacing="10">
+                        <!-- Radial Izquierdo: DETALLES -->
+                        <Border Grid.Column="0"
+                                Padding="6,10"
+                                BackgroundColor="#1E3A8A"
+                                Stroke="#60A5FA"
+                                StrokeThickness="1.2"
+                                StrokeShape="RoundRectangle 16">
+                            <Border.GestureRecognizers>
+                                <TapGestureRecognizer Command="{Binding CopVm.OpenDetailsFromRadialCommand}" />
+                            </Border.GestureRecognizers>
+                            <VerticalStackLayout Spacing="4" HorizontalOptions="Center">
+                                <Path Data="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"
+                                      Fill="#DBEAFE" Aspect="Uniform" HeightRequest="20" WidthRequest="20" HorizontalOptions="Center" />
+                                <Label Text="DETALLES"
+                                       TextColor="White"
+                                       FontSize="10"
+                                       FontAttributes="Bold"
+                                       HorizontalOptions="Center" />
+                            </VerticalStackLayout>
+                        </Border>
+
+                        <!-- Radial Derecho: ENVIAR ITDL -->
+                        <Border Grid.Column="1"
+                                Padding="6,10"
+                                BackgroundColor="#14532D"
+                                Stroke="#4ADE80"
+                                StrokeThickness="1.2"
+                                StrokeShape="RoundRectangle 16">
+                            <Border.GestureRecognizers>
+                                <TapGestureRecognizer Command="{Binding CopVm.TransmitFromRadialCommand}" />
+                            </Border.GestureRecognizers>
+                            <VerticalStackLayout Spacing="4" HorizontalOptions="Center">
+                                <Path Data="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"
+                                      Fill="#BBF7D0" Aspect="Uniform" HeightRequest="20" WidthRequest="20" HorizontalOptions="Center" />
+                                <Label Text="{Binding CopVm.RadialMenuTransmitText}"
+                                       TextColor="White"
+                                       FontSize="10"
+                                       FontAttributes="Bold"
+                                       HorizontalOptions="Center" />
+                            </VerticalStackLayout>
+                        </Border>
+                    </Grid>
+                </VerticalStackLayout>
+            </Border>
+        </Grid>
+
     </Grid>
 </ContentPage>

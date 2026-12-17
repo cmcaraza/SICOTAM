@@ -285,6 +285,55 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         }
     }
 
+
+    public async Task<bool> SaveManualTrackAsync(TacticalTrack track, string? localIpHost = null)
+    {
+        SQLiteAsyncConnection? conn = _connection;
+        if (conn is null || track is null || track.IdTactico.IsEmpty)
+            return false;
+
+        byte[] idBytes = track.IdTactico.ToByteArray();
+
+        var entity = new TrackHistoryEntity
+        {
+            IdTacticoHex = Convert.ToHexString(idBytes),
+            IdTactico = idBytes,
+            Mmsi = track.Mmsi,
+            TgtRepDesc = track.TgtRepDesc.ToByteArray(),
+            CatEuroCtl = track.CatEuroCtl,
+            ClassTrack = track.ClassTrack.ToByteArray(),
+            IdentityTrack = track.IdentityTrack.ToByteArray(),
+            DimBatTrack = track.DimBatTrack.ToByteArray(),
+            Mod1Track = track.Mod1Track,
+            Mod2Track = track.Mod2Track,
+            Mod3Track = track.Mod3Track,
+            LatTrack = track.LatTrack,
+            LonTrack = track.LonTrack,
+            AltitudTrack = track.AltitudTrack,
+            CursoTrack = track.CursoTrack,
+            VelTrack = track.VelTrack,
+            CallSignTrack = track.CallSignTrack ?? string.Empty,
+            DescTrack = track.DescTrack ?? string.Empty,
+            SenderIp = localIpHost ?? string.Empty,
+            IsLocal = false,
+            IsManual = true,
+            IsTransmitted = false,
+            ReceivedUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        };
+
+        try
+        {
+            await conn.InsertAsync(entity).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logService.Log("DB-ERR", $"Error guardando track manual: {ex.Message}");
+            return false;
+        }
+    }
+
+
     public async Task<IReadOnlyList<TrackHistoryEntity>> GetLatestTracksAsync()
     {
         SQLiteAsyncConnection? conn = _connection;
@@ -337,7 +386,11 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         }
     }
 
-    public async Task UpsertPoiAsync(PointOfInterest poi, string senderIp)
+    public async Task UpsertPoiAsync(
+        PointOfInterest poi,
+        string senderIp,
+        bool isManual = false,
+        bool isTransmitted = false)
     {
         SQLiteAsyncConnection? conn = _connection;
         if (conn is null || poi is null || poi.IdTactico.IsEmpty)
@@ -357,6 +410,8 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             PoiClass = poi.PoiClass.ToByteArray(),
             PoiDescription = poi.PoiDescription ?? string.Empty,
             SenderIp = senderIp ?? string.Empty,
+            IsManual = isManual,
+            IsTransmitted = isTransmitted,
             UpdatedUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
@@ -369,6 +424,7 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             _logService.Log("DB-ERR", $"Error guardando POI: {ex.Message}");
         }
     }
+
 
     public async Task<IReadOnlyList<PoiEntity>> GetAllPoisAsync()
     {
@@ -387,7 +443,11 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         }
     }
 
-    public async Task UpsertAoiAsync(AreaOfInterest aoi, string senderIp)
+    public async Task UpsertAoiAsync(
+        AreaOfInterest aoi,
+        string senderIp,
+        bool isManual = false,
+        bool isTransmitted = false)
     {
         SQLiteAsyncConnection? conn = _connection;
         if (conn is null || aoi is null || aoi.IdTactico.IsEmpty)
@@ -409,6 +469,8 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             AoiDescription = aoi.AoiDescription ?? string.Empty,
             AoiAreaType = aoi.AoiAreaType.ToByteArray(),
             SenderIp = senderIp ?? string.Empty,
+            IsManual = isManual,
+            IsTransmitted = isTransmitted,
             UpdatedUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
 
@@ -438,6 +500,117 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             return Array.Empty<AoiEntity>();
         }
     }
+
+
+    public async Task<TrackHistoryEntity?> GetLatestTrackByIdAsync(string idTacticoHex)
+    {
+        SQLiteAsyncConnection? conn = _connection;
+        if (conn is null || string.IsNullOrWhiteSpace(idTacticoHex))
+            return null;
+
+        try
+        {
+            return await conn.Table<TrackHistoryEntity>()
+                .Where(t => t.IdTacticoHex == idTacticoHex)
+                .OrderByDescending(t => t.Id)
+                .FirstOrDefaultAsync()
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logService.Log("DB-ERR", $"Error consultando track por ID: {ex.Message}");
+            return null;
+        }
+    }
+
+    public async Task<PoiEntity?> GetPoiByIdAsync(string idTacticoHex)
+    {
+        SQLiteAsyncConnection? conn = _connection;
+        if (conn is null || string.IsNullOrWhiteSpace(idTacticoHex))
+            return null;
+
+        try
+        {
+            return await conn.FindAsync<PoiEntity>(idTacticoHex).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logService.Log("DB-ERR", $"Error consultando POI por ID: {ex.Message}");
+            return null;
+        }
+    }
+
+    public async Task<AoiEntity?> GetAoiByIdAsync(string idTacticoHex)
+    {
+        SQLiteAsyncConnection? conn = _connection;
+        if (conn is null || string.IsNullOrWhiteSpace(idTacticoHex))
+            return null;
+
+        try
+        {
+            return await conn.FindAsync<AoiEntity>(idTacticoHex).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logService.Log("DB-ERR", $"Error consultando AOI por ID: {ex.Message}");
+            return null;
+        }
+    }
+
+    public async Task MarkTrackTransmittedAsync(string idTacticoHex)
+    {
+        SQLiteAsyncConnection? conn = _connection;
+        if (conn is null || string.IsNullOrWhiteSpace(idTacticoHex))
+            return;
+
+        try
+        {
+            await conn.ExecuteAsync(
+                "UPDATE tracks_history SET is_transmitted = 1 WHERE id_tactico_hex = ? AND is_manual = 1;",
+                idTacticoHex).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logService.Log("DB-ERR", $"Error marcando track transmitido: {ex.Message}");
+        }
+    }
+
+    public async Task MarkPoiTransmittedAsync(string idTacticoHex)
+    {
+        SQLiteAsyncConnection? conn = _connection;
+        if (conn is null || string.IsNullOrWhiteSpace(idTacticoHex))
+            return;
+
+        try
+        {
+            await conn.ExecuteAsync(
+                "UPDATE pois SET is_transmitted = 1 WHERE id_tactico_hex = ? AND is_manual = 1;",
+                idTacticoHex).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logService.Log("DB-ERR", $"Error marcando POI transmitido: {ex.Message}");
+        }
+    }
+
+    public async Task MarkAoiTransmittedAsync(string idTacticoHex)
+    {
+        SQLiteAsyncConnection? conn = _connection;
+        if (conn is null || string.IsNullOrWhiteSpace(idTacticoHex))
+            return;
+
+        try
+        {
+            await conn.ExecuteAsync(
+                "UPDATE aois SET is_transmitted = 1 WHERE id_tactico_hex = ? AND is_manual = 1;",
+                idTacticoHex).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logService.Log("DB-ERR", $"Error marcando AOI transmitida: {ex.Message}");
+        }
+    }
+
 
     private async Task<bool> OpenInternalAsync(string folio, byte[] missionKey)
     {

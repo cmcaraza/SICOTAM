@@ -41,4 +41,10 @@ public sealed class PoiEntity
 
     [Column("updated_utc_ms")]
     public long UpdatedUtcMs { get; set; }
+    
+    [Column("is_manual")]
+    public bool IsManual { get; set; }
+
+    [Column("is_transmitted")]
+    public bool IsTransmitted { get; set; }
 }

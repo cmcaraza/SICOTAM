@@ -25,6 +25,7 @@ public sealed partial class MainViewModel : ObservableObject
     public ChatViewModel ChatVm { get; }
     public LogViewModel LogVm { get; }
     public CopViewModel CopVm { get; }
+    public DrawingViewModel DrawingVm { get; }
 
     [ObservableProperty]
     private string _missionSummaryText = "FOLIO: -- | ID: Detectando... | NODOS: 0";
@@ -140,6 +141,7 @@ public sealed partial class MainViewModel : ObservableObject
         ChatViewModel chatVm,
         LogViewModel logVm,
         CopViewModel copVm,
+        DrawingViewModel drawingVm,
         IPlanComnsRegistry planRegistry,
         IPlanComnsPickerService pickerService,
         IPlanComnsLoader planLoader,
@@ -154,6 +156,7 @@ public sealed partial class MainViewModel : ObservableObject
         ChatVm = chatVm ?? throw new ArgumentNullException(nameof(chatVm));
         LogVm = logVm ?? throw new ArgumentNullException(nameof(logVm));
         CopVm = copVm ?? throw new ArgumentNullException(nameof(copVm));
+        DrawingVm = drawingVm ?? throw new ArgumentNullException(nameof(drawingVm));
         _planRegistry = planRegistry ?? throw new ArgumentNullException(nameof(planRegistry));
         _pickerService = pickerService ?? throw new ArgumentNullException(nameof(pickerService));
         _planLoader = planLoader ?? throw new ArgumentNullException(nameof(planLoader));
@@ -166,14 +169,20 @@ public sealed partial class MainViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(backgroundService);
         backgroundService.TaskRemoved += OnAndroidTaskRemoved;
         _itdlController.StatusChanged += OnItdlStatusChanged;
+        DrawingVm.MapPickModeChanged += OnDrawingMapPickModeChanged;
     }
 
     partial void OnActivePanelChanged(TacticalPanel value)
     {
         ChatVm.SetPanelOpen(value == TacticalPanel.Chat);
+        if (value == TacticalPanel.Drawing)
+        {
+            DrawingVm.EnsureCatalogsLoaded();
+        }
         if (value != TacticalPanel.None)
         {
             CopVm.IsSummaryPanelOpen = false;
+            CopVm.IsRadialMenuOpen = false;
         }
     }
 
@@ -199,6 +208,7 @@ public sealed partial class MainViewModel : ObservableObject
 
             // 1. Inicializar catálogos doctrinales (catalogs.db)
             await _catalogService.InitializeAsync();
+            DrawingVm.EnsureCatalogsLoaded();
 
             // 2. Abrir base cifrada por Folio (SQLCipher) y restaurar Chat + COP
             byte[]? missionKey = _planRegistry.GetActiveMissionKey();
@@ -393,6 +403,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             _itdlController.Stop();
             CopVm.ClearSessionState();
+            DrawingVm.ResetSessionState();
             await _missionDb.CloseAsync();
             LogVm.ClearSessionState();
             Interlocked.Exchange(ref _itdlInitialized, 0);
@@ -423,6 +434,7 @@ public sealed partial class MainViewModel : ObservableObject
             _itdlController.Stop();
             ChatVm.ClearSessionState();
             CopVm.ClearSessionState();
+            DrawingVm.ResetSessionState();
             await _missionDb.PurgeActiveMissionAsync();
             _planRegistry.ClearPlan();
             LogVm.ClearSessionState();
@@ -434,6 +446,14 @@ public sealed partial class MainViewModel : ObservableObject
         {
             IsBusy = false;
         }
+    }
+
+    private void OnDrawingMapPickModeChanged(bool isPicking)
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            ActivePanel = isPicking ? TacticalPanel.None : TacticalPanel.Drawing;
+        });
     }
 
     private void OnAndroidTaskRemoved()

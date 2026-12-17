@@ -14,6 +14,20 @@ public enum CopSummaryTab
     Aois
 }
 
+public enum DrawingObjectMode
+{
+    Track,
+    Poi,
+    Aoi
+}
+
+public enum AoiShapeKind
+{
+    Circle,
+    Polygon,
+    Polyline
+}
+
 public sealed record CopTrackItem(
     string IdTacticoHex,
     string CallSign,
@@ -33,6 +47,8 @@ public sealed record CopTrackItem(
     string AccentHex,
     bool IsFriendly,
     bool IsRestored,
+    bool IsManual,
+    bool IsTransmitted,
     long ReceivedUtcMs)
 {
     public string DisplayTitle => string.IsNullOrWhiteSpace(CallSign)
@@ -40,6 +56,10 @@ public sealed record CopTrackItem(
         : CallSign;
 
     public string Subtitle => $"{IdentityName} · {DimBatName} · {ClassName}";
+
+    public string SourceBadge => IsManual
+        ? (IsTransmitted ? "MANUAL · TX" : "MANUAL")
+        : "ITDL";
 }
 
 public sealed record CopPoiItem(
@@ -52,6 +72,8 @@ public sealed record CopPoiItem(
     string Description,
     string AccentHex,
     bool IsRestored,
+    bool IsManual,
+    bool IsTransmitted,
     long UpdatedUtcMs)
 {
     public string DisplayTitle => string.IsNullOrWhiteSpace(Name)
@@ -59,6 +81,10 @@ public sealed record CopPoiItem(
         : Name;
 
     public string Subtitle => $"{ClassName} · {Latitude:F4}, {Longitude:F4}";
+
+    public string SourceBadge => IsManual
+        ? (IsTransmitted ? "MANUAL · TX" : "MANUAL")
+        : "ITDL";
 }
 
 public sealed record CopAoiItem(
@@ -75,10 +101,16 @@ public sealed record CopAoiItem(
     string Description,
     string AccentHex,
     bool IsRestored,
+    bool IsManual,
+    bool IsTransmitted,
     long UpdatedUtcMs)
 {
     public string DisplayTitle => ClassName;
     public string Subtitle => $"{AreaTypeName} · Alt {MinAlt:F0}-{MaxAlt:F0} ft";
+
+    public string SourceBadge => IsManual
+        ? (IsTransmitted ? "MANUAL · TX" : "MANUAL")
+        : "ITDL";
 }
 
 public sealed record TacticalSelectionCard(
@@ -86,6 +118,7 @@ public sealed record TacticalSelectionCard(
     string IdTacticoHex,
     string Title,
     string ClassificationLine,
+    string SourceBadge,
     string CoordinatesLine,
     string TelemetryLine,
     string Description,

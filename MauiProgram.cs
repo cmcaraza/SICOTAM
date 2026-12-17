@@ -44,6 +44,7 @@ namespace SICOTAM
             builder.Services.AddSingleton<LogViewModel>();
             builder.Services.AddSingleton<MainViewModel>();
             builder.Services.AddSingleton<CopViewModel>();
+            builder.Services.AddSingleton<DrawingViewModel>();
 
             // Vistas
             builder.Services.AddTransient<SplashPage>();

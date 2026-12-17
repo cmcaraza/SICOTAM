@@ -21,4 +21,10 @@ public interface IItdlController : IDisposable
     void Stop();
     Task<bool> SendHeartbeatAsync(CancellationToken cancellationToken = default);
     Task<bool> SendChatAsync(string text, CancellationToken cancellationToken = default);
+
+    Task<bool> SendTrackAsync(TacticalTrack track, CancellationToken cancellationToken = default);
+    Task<bool> SendPoiAsync(PointOfInterest poi, CancellationToken cancellationToken = default);
+    Task<bool> SendAoiAsync(AreaOfInterest aoi, CancellationToken cancellationToken = default);
+
+
 }

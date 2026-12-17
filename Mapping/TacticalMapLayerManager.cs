@@ -2,9 +2,14 @@
 using Mapsui.Layers;
 using Mapsui.Nts;
 using Mapsui.Projections;
+using Mapsui.Styles;
 using SICOTAM.Models;
+using MapBrush = Mapsui.Styles.Brush;
+using MapColor = Mapsui.Styles.Color;
 using NtsCoordinate = NetTopologySuite.Geometries.Coordinate;
 using NtsLineString = NetTopologySuite.Geometries.LineString;
+using NtsLinearRing = NetTopologySuite.Geometries.LinearRing;
+using NtsPolygon = NetTopologySuite.Geometries.Polygon;
 
 namespace SICOTAM.Mapping;
 
@@ -14,6 +19,7 @@ public sealed class TacticalMapLayerManager
     public const string FeatureIdKey = "cop_id";
 
     public MemoryLayer AoisLayer { get; }
+    public MemoryLayer DraftLayer { get; }
     public MemoryLayer TrailsLayer { get; }
     public MemoryLayer PoisLayer { get; }
     public MemoryLayer TracksLayer { get; }
@@ -26,6 +32,7 @@ public sealed class TacticalMapLayerManager
     public TacticalMapLayerManager()
     {
         AoisLayer = new MemoryLayer("Tactical_AOIs") { Style = null };
+        DraftLayer = new MemoryLayer("Tactical_Draft") { Style = null };
         TrailsLayer = new MemoryLayer("Tactical_Trails") { Style = null };
         PoisLayer = new MemoryLayer("Tactical_POIs") { Style = null };
         TracksLayer = new MemoryLayer("Tactical_Tracks") { Style = null };
@@ -36,6 +43,7 @@ public sealed class TacticalMapLayerManager
     public void AttachToMap(Mapsui.Map map)
     {
         map.Layers.Add(AoisLayer);
+        map.Layers.Add(DraftLayer);
         map.Layers.Add(TrailsLayer);
         map.Layers.Add(PoisLayer);
         map.Layers.Add(TracksLayer);
@@ -94,9 +102,9 @@ public sealed class TacticalMapLayerManager
         foreach (var aoi in aois)
         {
             DecodedAoiGeometry? decoded = WkbAoiDecoder.Decode(
-            aoi.WkbGeometry,
-            aoi.AreaTypeName,
-            aoi.RadiusKm);
+                aoi.WkbGeometry,
+                aoi.AreaTypeName,
+                aoi.RadiusKm);
 
             if (decoded is null)
                 continue;
@@ -115,6 +123,98 @@ public sealed class TacticalMapLayerManager
 
         AoisLayer.Features = features;
         AoisLayer.DataHasChanged();
+    }
+
+    public void UpdateDraftAoi(
+        AoiShapeKind shape,
+        IReadOnlyList<(double Lat, double Lon)> vertices,
+        float radiusKm)
+    {
+        if (vertices is null || vertices.Count == 0)
+        {
+            ClearDraftAoi();
+            return;
+        }
+
+        var features = new List<IFeature>(vertices.Count + 1);
+        var draftStroke = new MapColor(56, 189, 248, 240);
+        var draftFill = new MapColor(56, 189, 248, 48);
+
+        var draftVectorStyle = new VectorStyle
+        {
+            Fill = new MapBrush(draftFill),
+            Outline = new Pen(draftStroke, 2.5) { PenStyle = PenStyle.Dash },
+            Line = new Pen(draftStroke, 3.0) { PenStyle = PenStyle.Dash }
+        };
+
+        if (shape == AoiShapeKind.Circle)
+        {
+            byte[]? circleWkb = WkbAoiEncoder.Encode(AoiShapeKind.Circle, [vertices[0]], out _, out _);
+            if (circleWkb is not null)
+            {
+                float effectiveRadius = radiusKm > 0 ? radiusKm : 0.5f;
+                DecodedAoiGeometry? decoded = WkbAoiDecoder.Decode(circleWkb, "CIRCULO", effectiveRadius);
+                if (decoded is not null)
+                {
+                    var shapeFeature = new GeometryFeature(decoded.MercatorGeometry);
+                    shapeFeature.Styles.Add(draftVectorStyle);
+                    features.Add(shapeFeature);
+                }
+            }
+        }
+        else if (shape == AoiShapeKind.Polygon && vertices.Count >= 3)
+        {
+            var ringCoords = new NtsCoordinate[vertices.Count + 1];
+            for (int i = 0; i < vertices.Count; i++)
+            {
+                var (mx, my) = SphericalMercator.FromLonLat(vertices[i].Lon, vertices[i].Lat);
+                ringCoords[i] = new NtsCoordinate(mx, my);
+            }
+            ringCoords[vertices.Count] = new NtsCoordinate(ringCoords[0].X, ringCoords[0].Y);
+
+            var polyFeature = new GeometryFeature(new NtsPolygon(new NtsLinearRing(ringCoords)));
+            polyFeature.Styles.Add(draftVectorStyle);
+            features.Add(polyFeature);
+        }
+        else if (vertices.Count >= 2)
+        {
+            var lineCoords = new NtsCoordinate[vertices.Count];
+            for (int i = 0; i < vertices.Count; i++)
+            {
+                var (mx, my) = SphericalMercator.FromLonLat(vertices[i].Lon, vertices[i].Lat);
+                lineCoords[i] = new NtsCoordinate(mx, my);
+            }
+
+            var lineFeature = new GeometryFeature(new NtsLineString(lineCoords));
+            lineFeature.Styles.Add(draftVectorStyle);
+            features.Add(lineFeature);
+        }
+
+        // Marcadores de vértices del borrador
+        var vertexStyle = new SymbolStyle
+        {
+            SymbolType = SymbolType.Ellipse,
+            SymbolScale = 0.34,
+            Fill = new MapBrush(new MapColor(250, 204, 21, 245)),
+            Outline = new Pen(new MapColor(11, 18, 32, 255), 2.0)
+        };
+
+        foreach (var v in vertices)
+        {
+            var (mx, my) = SphericalMercator.FromLonLat(v.Lon, v.Lat);
+            var pointFeature = new PointFeature(new MPoint(mx, my));
+            pointFeature.Styles.Add(vertexStyle);
+            features.Add(pointFeature);
+        }
+
+        DraftLayer.Features = features;
+        DraftLayer.DataHasChanged();
+    }
+
+    public void ClearDraftAoi()
+    {
+        DraftLayer.Features = Array.Empty<IFeature>();
+        DraftLayer.DataHasChanged();
     }
 
     public void UpdateActiveTrail(IReadOnlyList<(double Lon, double Lat)> points, bool isFriendly)
@@ -143,11 +243,13 @@ public sealed class TacticalMapLayerManager
     public void ClearAll()
     {
         AoisLayer.Features = Array.Empty<IFeature>();
+        DraftLayer.Features = Array.Empty<IFeature>();
         TrailsLayer.Features = Array.Empty<IFeature>();
         PoisLayer.Features = Array.Empty<IFeature>();
         TracksLayer.Features = Array.Empty<IFeature>();
 
         AoisLayer.DataHasChanged();
+        DraftLayer.DataHasChanged();
         TrailsLayer.DataHasChanged();
         PoisLayer.DataHasChanged();
         TracksLayer.DataHasChanged();

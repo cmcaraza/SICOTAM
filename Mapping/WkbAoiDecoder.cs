@@ -1,8 +1,8 @@
 ﻿using Mapsui.Projections;
-using NetTopologySuite.Geometries;
 using NetTopologySuite.IO;
 using NtsCoordinate = NetTopologySuite.Geometries.Coordinate;
 using NtsGeometry = NetTopologySuite.Geometries.Geometry;
+using NtsGeometryCollection = NetTopologySuite.Geometries.GeometryCollection;
 using NtsLineString = NetTopologySuite.Geometries.LineString;
 using NtsLinearRing = NetTopologySuite.Geometries.LinearRing;
 using NtsPoint = NetTopologySuite.Geometries.Point;
@@ -17,8 +17,7 @@ public sealed record DecodedAoiGeometry(
 
 public static class WkbAoiDecoder
 {
-    // Si ITZAMNÁ envía radius en kilómetros o millas náuticas en lugar de metros,
-    // ajusta únicamente este factor (ej. 1000.0 para km o 1852.0 para NM).
+    // En ITZAMNÁ / SICOTAM el radio viaja en kilómetros flotantes (1.0 = 1 km, 0.500 = 500 m, 0.01 = 10 m)
     private const double RadiusToMetersMultiplier = 1000.0;
     private const int CircleSegments = 48;
 
@@ -37,7 +36,7 @@ public static class WkbAoiDecoder
 
         string normalizedType = (areaTypeName ?? string.Empty).Trim().ToUpperInvariant();
 
-        // 1. CÍRCULO (centro + radio)
+        // 1. CÍRCULO (centro + radio en km)
         if (normalizedType.Contains("CIRCULO") || normalizedType.Contains("CÍRCULO"))
         {
             var center = points[0];
@@ -64,7 +63,7 @@ public static class WkbAoiDecoder
             return new DecodedAoiGeometry(new NtsLineString(lineCoords), cLat, cLon);
         }
 
-        // 3. RECTÁNGULO (soporta 2 esquinas opuestas o 4+ vértices)
+        // 3. RECTÁNGULO (solo para recepción desde ITZAMNÁ si existiera uno histórico)
         if (normalizedType.Contains("RECTANGULO") || normalizedType.Contains("RECTÁNGULO"))
         {
             if (points.Count == 2)
@@ -110,7 +109,6 @@ public static class WkbAoiDecoder
             return new DecodedAoiGeometry(new NtsLineString(coords), cLat, cLon);
         }
 
-        // Respaldo de un solo punto
         var single = points[0];
         var (sx, sy) = SphericalMercator.FromLonLat(single.Lon, single.Lat);
         return new DecodedAoiGeometry(new NtsPoint(sx, sy), single.Lat, single.Lon);
@@ -120,7 +118,7 @@ public static class WkbAoiDecoder
     {
         var reader = new WKBReader { IsStrict = false };
 
-        // Intento 1: WKB OGC estándar (byte 0 es 0x00 BigEndian o 0x01 LittleEndian)
+        // Intento 1: WKB OGC puro (lo que emite WkbAoiEncoder y ST_AsWKB en MySQL)
         if (bytes[0] is 0x00 or 0x01)
         {
             try
@@ -153,20 +151,41 @@ public static class WkbAoiDecoder
     {
         var result = new List<(double Lon, double Lat)>();
 
-        if (geometry is NtsPolygon polygon)
+        // Formato oficial ITZAMNÁ: GeometryCollection(Point(lat lon), ...)
+        if (geometry is NtsGeometryCollection collection)
         {
-            foreach (NtsCoordinate c in polygon.ExteriorRing.Coordinates)
+            for (int i = 0; i < collection.NumGeometries; i++)
             {
-                if (IsValidLonLat(c.X, c.Y))
-                    result.Add((c.X, c.Y));
+                NtsGeometry sub = collection.GetGeometryN(i);
+                foreach (NtsCoordinate c in sub.Coordinates)
+                {
+                    double lat = c.X;
+                    double lon = c.Y;
+                    if (IsValidLonLat(lon, lat))
+                    {
+                        result.Add((lon, lat));
+                    }
+                }
             }
+
             return result;
         }
 
-        foreach (NtsCoordinate c in geometry.Coordinates)
+        // Respaldo para geometrías OGC estándar (Lon, Lat) con autodetección si viniera (Lat, Lon)
+        NtsCoordinate[] rawCoords = geometry is NtsPolygon polygon
+            ? polygon.ExteriorRing.Coordinates
+            : geometry.Coordinates;
+
+        foreach (NtsCoordinate c in rawCoords)
         {
-            if (IsValidLonLat(c.X, c.Y))
+            if (IsValidLonLat(lon: c.X, lat: c.Y))
+            {
                 result.Add((c.X, c.Y));
+            }
+            else if (IsValidLonLat(lon: c.Y, lat: c.X))
+            {
+                result.Add((c.Y, c.X));
+            }
         }
 
         return result;

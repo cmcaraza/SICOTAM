@@ -328,6 +328,79 @@ public sealed class ItdlDataLinkController : IItdlController
         return sent;
     }
 
+
+    public Task<bool> SendTrackAsync(TacticalTrack track, CancellationToken cancellationToken = default)
+    {
+        if (track is null || track.IdTactico.IsEmpty)
+            return Task.FromResult(false);
+
+        return SendTacticalMessageAsync(ItdlMessageType.Track, "TRK", track, cancellationToken);
+    }
+
+    public Task<bool> SendPoiAsync(PointOfInterest poi, CancellationToken cancellationToken = default)
+    {
+        if (poi is null || poi.IdTactico.IsEmpty)
+            return Task.FromResult(false);
+
+        return SendTacticalMessageAsync(ItdlMessageType.Poi, "POI", poi, cancellationToken);
+    }
+
+    public Task<bool> SendAoiAsync(AreaOfInterest aoi, CancellationToken cancellationToken = default)
+    {
+        if (aoi is null || aoi.IdTactico.IsEmpty || aoi.AoiCoordPoligon.IsEmpty)
+            return Task.FromResult(false);
+
+        return SendTacticalMessageAsync(ItdlMessageType.Aoi, "AOI", aoi, cancellationToken);
+    }
+
+    private async Task<bool> SendTacticalMessageAsync(
+        ItdlMessageType messageType,
+        string shortTag,
+        IMessage message,
+        CancellationToken cancellationToken)
+    {
+        if (!IsRunning || string.IsNullOrEmpty(LocalIpHost))
+        {
+            _logService.Log("TX-ERR", $"ITDL({shortTag}) no enviado: enlace inactivo o sin Wi-Fi táctico.");
+            return false;
+        }
+
+        byte[]? missionKey = _registry.GetMissionKeyForIp(LocalIpHost);
+        if (missionKey is null)
+        {
+            _logService.Log("TX-ERR", $"ITDL({shortTag}) abortado: sin llave de misión activa.");
+            return false;
+        }
+
+        byte[] payload = message.ToByteArray();
+        if (payload.Length == 0)
+        {
+            _logService.Log("TX-ERR", $"ITDL({shortTag}) error al serializar Protobuf.");
+            return false;
+        }
+
+        byte[] frame = _frameBuilder.BuildFrame(messageType, payload, missionKey);
+        if (frame.Length == 0)
+        {
+            _logService.Log("TX-ERR", $"ITDL({shortTag}) error al construir o cifrar trama.");
+            return false;
+        }
+
+        bool sent = await _transport.SendAsync(frame, cancellationToken).ConfigureAwait(false);
+        if (sent)
+        {
+            _logService.Log("TX", $"ITDL({shortTag}) enviado ({frame.Length} B)");
+        }
+        else
+        {
+            _logService.Log("TX-ERR", $"ITDL({shortTag}) fallo de envío UDP ({frame.Length} B)");
+        }
+
+        return sent;
+    }
+
+
+
     private async Task HeartbeatLoopAsync(CancellationToken ct)
     {
         int intervalMs = Math.Max(250, _options.HeartbeatIntervalMs);

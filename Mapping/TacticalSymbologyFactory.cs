@@ -8,26 +8,22 @@ namespace SICOTAM.Mapping;
 
 public static class TacticalSymbologyFactory
 {
-    // Resolución máxima (m/px) para mostrar etiquetas de POIs/AOIs y evitar saturación al alejar el mapa
     private const double DetailLabelMaxResolution = 2500.0;
 
     public static (MapColor Fill, string AccentHex, bool IsFriendly) ResolveTrackColors(
         string identityName,
         string className)
     {
-        string id = (identityName ?? string.Empty).Trim().ToUpperInvariant();
-        string cls = (className ?? string.Empty).Trim().ToUpperInvariant();
+        TacticalAffiliation affiliation = MilStd2525SymbolProvider.ResolveAffiliation(identityName, className);
 
-        if (id == "AMIGO" || cls is "UNIDADPROPIA" or "AMIGO" or "FRIENDLY" or "POSIBLE AMIGO")
-            return (new MapColor(56, 189, 248, 235), "#38BDF8", true);
-
-        if (id is "HOSTIL" or "ENEMIGO" || cls is "HOSTILE" or "BANDIT" or "VAMPIRE" or "VUELO CLANDESTINO")
-            return (new MapColor(239, 68, 68, 235), "#EF4444", false);
-
-        if (id == "NEUTRAL" || cls == "NEUTRAL")
-            return (new MapColor(34, 197, 94, 235), "#22C55E", false);
-
-        return (new MapColor(250, 204, 21, 235), "#FACC15", false);
+        return affiliation switch
+        {
+            TacticalAffiliation.Friendly => (new MapColor(128, 224, 255, 240), "#80E0FF", true),
+            TacticalAffiliation.Hostile => (new MapColor(255, 128, 128, 240), "#FF8080", false),
+            TacticalAffiliation.Enemy => (new MapColor(220, 38, 38, 245), "#DC2626", false),
+            TacticalAffiliation.Neutral => (new MapColor(170, 255, 170, 240), "#AAFFAA", false),
+            _ => (new MapColor(255, 255, 128, 240), "#FFFF80", false)
+        };
     }
 
     public static (MapColor Fill, string AccentHex) ResolvePoiColors(string poiClassName)
@@ -68,32 +64,26 @@ public static class TacticalSymbologyFactory
 
     public static IStyle[] CreateTrackStyles(CopTrackItem track, bool showLabels)
     {
-        var (fillColor, _, isFriendly) = ResolveTrackColors(track.IdentityName, track.ClassName);
-        int alpha = track.IsRestored ? 150 : 235;
-        var effectiveFill = new MapColor(fillColor.R, fillColor.G, fillColor.B, alpha);
+        TacticalAffiliation affiliation = MilStd2525SymbolProvider.ResolveAffiliation(
+            track.IdentityName,
+            track.ClassName);
 
-        string dim = (track.DimBatName ?? string.Empty).Trim().ToUpperInvariant();
-        SymbolType symbolType = dim switch
+        TacticalBattleDimension dimension = MilStd2525SymbolProvider.ResolveDimension(track.DimBatName);
+        string svgUri = MilStd2525SymbolProvider.GetTrackSvgUri(affiliation, dimension);
+
+        var iconStyle = new ImageStyle
         {
-            "AIRE" => SymbolType.Triangle,
-            "MAR" => SymbolType.Ellipse,
-            _ => SymbolType.Rectangle
+            Image = svgUri,
+            SymbolScale = 0.62,
+            SymbolRotation = 0,
+            RotateWithMap = false,
+            Opacity = track.IsRestored ? 0.68f : 1.0f
         };
 
-        var symbol = new SymbolStyle
-        {
-            SymbolType = symbolType,
-            SymbolScale = dim == "AIRE" ? 0.58 : 0.52,
-            SymbolRotation = dim == "AIRE" ? track.Course : 0,
-            RotateWithMap = dim == "AIRE",
-            Fill = new MapBrush(effectiveFill),
-            Outline = new Pen(new MapColor(15, 23, 42, 255), 2.2)
-        };
-
-        // Las tropas amigas conservan su CallSign siempre visible (anti-fratricidio)
+        bool isFriendly = affiliation == TacticalAffiliation.Friendly;
         bool shouldDrawLabel = isFriendly || showLabels;
         if (!shouldDrawLabel)
-            return [symbol];
+            return [iconStyle];
 
         var label = new LabelStyle
         {
@@ -101,30 +91,31 @@ public static class TacticalSymbologyFactory
             ForeColor = MapColor.White,
             BackColor = new MapBrush(new MapColor(11, 18, 32, 215)),
             Font = new MapFont { Size = 11, Bold = true },
-            Offset = new Offset(0, -20),
+            Offset = new Offset(0, -24),
             HorizontalAlignment = LabelStyle.HorizontalAlignmentEnum.Center,
             VerticalAlignment = LabelStyle.VerticalAlignmentEnum.Bottom,
             MaxVisible = isFriendly ? double.MaxValue : DetailLabelMaxResolution
         };
 
-        return [symbol, label];
+        return [iconStyle, label];
     }
 
     public static IStyle[] CreatePoiStyles(CopPoiItem poi, bool showLabels)
     {
-        var (fillColor, _) = ResolvePoiColors(poi.ClassName);
-        int alpha = poi.IsRestored ? 160 : 240;
+        var (_, accentHex) = ResolvePoiColors(poi.ClassName);
+        string svgUri = MilStd2525SymbolProvider.GetPoiSvgUri(poi.ClassName, accentHex);
 
-        var symbol = new SymbolStyle
+        var iconStyle = new ImageStyle
         {
-            SymbolType = SymbolType.Ellipse,
-            SymbolScale = 0.48,
-            Fill = new MapBrush(new MapColor(fillColor.R, fillColor.G, fillColor.B, alpha)),
-            Outline = new Pen(MapColor.White, 2.0)
+            Image = svgUri,
+            SymbolScale = 0.54,
+            SymbolRotation = 0,
+            RotateWithMap = false,
+            Opacity = poi.IsRestored ? 0.72f : 1.0f
         };
 
         if (!showLabels)
-            return [symbol];
+            return [iconStyle];
 
         var label = new LabelStyle
         {
@@ -132,13 +123,13 @@ public static class TacticalSymbologyFactory
             ForeColor = new MapColor(248, 250, 252, 255),
             BackColor = new MapBrush(new MapColor(11, 18, 32, 210)),
             Font = new MapFont { Size = 10, Bold = true },
-            Offset = new Offset(0, -18),
+            Offset = new Offset(0, -22),
             HorizontalAlignment = LabelStyle.HorizontalAlignmentEnum.Center,
             VerticalAlignment = LabelStyle.VerticalAlignmentEnum.Bottom,
             MaxVisible = DetailLabelMaxResolution
         };
 
-        return [symbol, label];
+        return [iconStyle, label];
     }
 
     public static IStyle[] CreateAoiStyles(CopAoiItem aoi, bool showLabels)
@@ -172,8 +163,8 @@ public static class TacticalSymbologyFactory
     public static IStyle CreateTrailStyle(bool isFriendly)
     {
         var color = isFriendly
-            ? new MapColor(56, 189, 248, 200)
-            : new MapColor(250, 204, 21, 200);
+            ? new MapColor(128, 224, 255, 210)
+            : new MapColor(250, 204, 21, 210);
 
         return new VectorStyle
         {

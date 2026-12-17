@@ -78,4 +78,10 @@ public sealed class TrackHistoryEntity
     [Indexed(Name = "IX_tracks_id_time", Order = 2)]
     [Column("received_utc_ms")]
     public long ReceivedUtcMs { get; set; }
+
+    [Column("is_manual")]
+    public bool IsManual { get; set; }
+
+    [Column("is_transmitted")]
+    public bool IsTransmitted { get; set; }
 }

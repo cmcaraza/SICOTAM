@@ -17,7 +17,7 @@ public interface IMissionDatabaseService
     Task SaveChatMessageAsync(TacticalChat chat, string senderName, bool isOutgoing);
     Task<IReadOnlyList<ChatMessageEntity>> GetRecentChatMessagesAsync(int limit = 15);
 
-    // Tracks (propio cada al menos 10 m, remotos cada al menos 5 s)
+    // Tracks (propio cada >= 10 m, remotos cada >= 5 s, manuales al instante)
     Task<bool> SaveLocalPositionIfMovedAsync(
         byte[] localIdTactico,
         string localCallSign,
@@ -26,13 +26,25 @@ public interface IMissionDatabaseService
         double altitude);
 
     Task<bool> SaveRemoteTrackIfDueAsync(TacticalTrack track, string senderIp);
+    Task<bool> SaveManualTrackAsync(TacticalTrack track, string? localIpHost = null);
     Task<IReadOnlyList<TrackHistoryEntity>> GetLatestTracksAsync();
     Task<IReadOnlyList<TrackHistoryEntity>> GetTrackTrailAsync(string idTacticoHex, int maxPoints = 150);
 
     // POIs y AOIs (UPSERT por id_tactico)
-    Task UpsertPoiAsync(PointOfInterest poi, string senderIp);
+    Task UpsertPoiAsync(PointOfInterest poi, string senderIp, bool isManual = false, bool isTransmitted = false);
     Task<IReadOnlyList<PoiEntity>> GetAllPoisAsync();
 
-    Task UpsertAoiAsync(AreaOfInterest aoi, string senderIp);
+    Task UpsertAoiAsync(AreaOfInterest aoi, string senderIp, bool isManual = false, bool isTransmitted = false);
     Task<IReadOnlyList<AoiEntity>> GetAllAoisAsync();
+
+
+    // Consulta individual para reconstrucción TX y actualización de estado transmitido
+    Task<TrackHistoryEntity?> GetLatestTrackByIdAsync(string idTacticoHex);
+    Task<PoiEntity?> GetPoiByIdAsync(string idTacticoHex);
+    Task<AoiEntity?> GetAoiByIdAsync(string idTacticoHex);
+
+    Task MarkTrackTransmittedAsync(string idTacticoHex);
+    Task MarkPoiTransmittedAsync(string idTacticoHex);
+    Task MarkAoiTransmittedAsync(string idTacticoHex);
+
 }
