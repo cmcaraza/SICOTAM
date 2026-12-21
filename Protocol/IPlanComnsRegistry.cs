@@ -21,4 +21,9 @@ public interface IPlanComnsRegistry
     string GetNameCpaByIdTactico(ReadOnlySpan<byte> idTactico);
     byte[]? GetActiveMissionKey();
     void ClearPlan();
+
+    TacticalNode? GetNodeByNameCpa(string nameCpa);
+    TacticalNode? GetNodeByIpRadio(string ipRadio);
+    bool IsAuthorizedRadioIp(string ipRadio);
+
 }

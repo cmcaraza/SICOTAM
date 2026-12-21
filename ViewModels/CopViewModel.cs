@@ -11,6 +11,7 @@ using SICOTAM.Persistence.Catalogs;
 using SICOTAM.Persistence.Entities;
 using SICOTAM.Protocol;
 using SICOTAM.Services;
+using SICOTAM.Protocol.Nmea;
 
 namespace SICOTAM.ViewModels;
 
@@ -268,6 +269,102 @@ public sealed partial class CopViewModel : ObservableObject
         _logService.Log("MANUAL", $"AOI creada localmente ({aoiClass.Descripcion} / {aoiType.Descripcion})");
         return true;
     }
+
+
+    public void RegisterHarrisTrack(TacticalNode node, HarrisNmeaFix fix)
+    {
+        if (node is null || fix is null || node.IdTactico is not { Length: > 0 })
+            return;
+
+        string dimName = ResolveDimensionFromRole(node.Role);
+        const string identityName = "AMIGO";
+        const string className = "UNIDADPROPIA";
+
+        if (!_catalogService.TryComputeHash(TacticalCatalogType.DimencionBatalla, dimName, out _, out byte[] dimHash, out _, out _) ||
+            !_catalogService.TryComputeHash(TacticalCatalogType.TrackIdentity, identityName, out _, out byte[] idHash, out _, out _) ||
+            !_catalogService.TryComputeHash(TacticalCatalogType.ClassTrack, className, out _, out byte[] classHash, out _, out _))
+        {
+            return;
+        }
+
+        byte[] sourceHash = _catalogService.TryComputeHash(TacticalCatalogType.FuenteTrack, "HARRIS", out _, out byte[] harrisHash, out _, out _)
+            ? harrisHash
+            : _catalogService.GetItdlSourceHash();
+
+        string idHex = Convert.ToHexString(node.IdTactico);
+        float altitudeFt = fix.AltitudeMeters.HasValue ? (float)(fix.AltitudeMeters.Value * 3.28084) : 0f;
+        float speedKnots = fix.SpeedKnots.HasValue ? (float)fix.SpeedKnots.Value : 0f;
+        float courseDeg = fix.CourseDegrees.HasValue ? (float)fix.CourseDegrees.Value : 0f;
+        string description = $"Harris NMEA ({fix.SentenceType}) · Rol: {node.Role}";
+
+        var (_, accentHex, isFriendly) = TacticalSymbologyFactory.ResolveTrackColors(identityName, className);
+
+        var item = new CopTrackItem(
+            idHex,
+            node.NameCpa,
+            identityName,
+            className,
+            dimName,
+            fix.Latitude,
+            fix.Longitude,
+            altitudeFt,
+            courseDeg,
+            speedKnots,
+            Mmsi: 0,
+            Mod1: 0,
+            Mod2: 0,
+            Mod3: 0,
+            description,
+            accentHex,
+            isFriendly,
+            IsRestored: false,
+            IsManual: false,
+            IsTransmitted: false,
+            new DateTimeOffset(fix.UtcTimestamp).ToUnixTimeMilliseconds());
+
+        var protoTrack = new TacticalTrack
+        {
+            IdTactico = ByteString.CopyFrom(node.IdTactico),
+            Mmsi = 0,
+            TgtRepDesc = ByteString.CopyFrom(sourceHash),
+            CatEuroCtl = 0,
+            ClassTrack = ByteString.CopyFrom(classHash),
+            IdentityTrack = ByteString.CopyFrom(idHash),
+            DimBatTrack = ByteString.CopyFrom(dimHash),
+            LatTrack = (float)fix.Latitude,
+            LonTrack = (float)fix.Longitude,
+            AltitudTrack = altitudeFt,
+            CursoTrack = courseDeg,
+            VelTrack = speedKnots,
+            CallSignTrack = node.NameCpa,
+            DescTrack = description
+        };
+
+        _tracksById[idHex] = item;
+        _ = _missionDb.SaveRemoteTrackIfDueAsync(protoTrack, fix.SenderIp);
+
+        RefreshUiCollections();
+        TracksChanged?.Invoke();
+
+        if (SelectedObject is { Kind: TacticalObjectKind.Track } sel &&
+            string.Equals(sel.IdTacticoHex, idHex, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowTrackCard(item, keepTrailState: true);
+        }
+    }
+
+    private static string ResolveDimensionFromRole(string? role)
+    {
+        string r = (role ?? string.Empty).Trim().ToUpperInvariant();
+        if (r.Contains("TLATOANI") || r.Contains("HALCON") || r.Contains("HALCÓN") || r.Contains("AIR"))
+            return "AIRE";
+
+        if (r.Contains("MAR") || r.Contains("NAVAL") || r.Contains("BUQUE"))
+            return "MAR";
+
+        return "TIERRA";
+    }
+
 
     public async Task LoadFromMissionDbAsync()
     {

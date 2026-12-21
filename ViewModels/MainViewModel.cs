@@ -6,6 +6,8 @@ using SICOTAM.Persistence;
 using SICOTAM.Persistence.Catalogs;
 using SICOTAM.Protocol;
 using SICOTAM.Services;
+using SICOTAM.Protocol.Nmea;
+
 
 namespace SICOTAM.ViewModels;
 
@@ -19,6 +21,7 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly ITacticalLogService _logService;
     private readonly IMissionDatabaseService _missionDb;
     private readonly ITacticalCatalogService _catalogService;
+    private readonly IHarrisNmeaListener _harrisNmeaListener;
     private int _itdlInitialized;
 
     public MapViewModel MapVm { get; }
@@ -150,7 +153,8 @@ public sealed partial class MainViewModel : ObservableObject
         ITacticalLogService logService,
         IMissionDatabaseService missionDb,
         ITacticalCatalogService catalogService,
-        IItdlBackgroundService backgroundService)
+        IItdlBackgroundService backgroundService,
+        IHarrisNmeaListener harrisNmeaListener)
     {
         MapVm = mapVm ?? throw new ArgumentNullException(nameof(mapVm));
         ChatVm = chatVm ?? throw new ArgumentNullException(nameof(chatVm));
@@ -170,6 +174,12 @@ public sealed partial class MainViewModel : ObservableObject
         backgroundService.TaskRemoved += OnAndroidTaskRemoved;
         _itdlController.StatusChanged += OnItdlStatusChanged;
         DrawingVm.MapPickModeChanged += OnDrawingMapPickModeChanged;
+        _harrisNmeaListener = harrisNmeaListener ?? throw new ArgumentNullException(nameof(harrisNmeaListener));
+        _harrisNmeaListener.PositionDecoded += OnHarrisNmeaPositionDecoded;
+        MapVm.PositionReceived += OnLocalPositionReceived;
+
+
+
     }
 
     partial void OnActivePanelChanged(TacticalPanel value)
@@ -224,6 +234,8 @@ public sealed partial class MainViewModel : ObservableObject
 
             // 3. Arrancar enlace táctico ITDL
             await _itdlController.StartAsync();
+            await _harrisNmeaListener.StartAsync();
+            await MapVm.StartTrackingAsync();
             RefreshMissionSummary();
         }
         catch (Exception ex)
@@ -273,11 +285,12 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void SelectGpsSource(string? source)
+    private async Task SelectGpsSourceAsync(string? source)
     {
         if (source is "Internal" or "External")
         {
             SelectedGpsSource = source;
+            await MapVm.SetGpsSourceAsync(useExternalHarris: source == "External");
             _logService.Log("GPS", $"Fuente seleccionada: {source}");
         }
     }
@@ -402,6 +415,8 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             _itdlController.Stop();
+            _harrisNmeaListener.Stop();
+            MapVm.StopTracking();
             CopVm.ClearSessionState();
             DrawingVm.ResetSessionState();
             await _missionDb.CloseAsync();
@@ -432,6 +447,8 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             _itdlController.Stop();
+            _harrisNmeaListener.Stop();
+            MapVm.StopTracking();
             ChatVm.ClearSessionState();
             CopVm.ClearSessionState();
             DrawingVm.ResetSessionState();
@@ -465,6 +482,8 @@ public sealed partial class MainViewModel : ObservableObject
             try
             {
                 _itdlController.Stop();
+                _harrisNmeaListener.Stop();
+                MapVm.StopTracking();
                 await _missionDb.CloseAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -504,4 +523,51 @@ public sealed partial class MainViewModel : ObservableObject
             MissionSummaryText = summary;
         });
     }
+
+
+    private void OnHarrisNmeaPositionDecoded(TacticalNode node, HarrisNmeaFix fix)
+    {
+        bool isMyNode =
+            (!string.IsNullOrWhiteSpace(_itdlController.LocalIpHost) &&
+             string.Equals(node.IpHost, _itdlController.LocalIpHost, StringComparison.OrdinalIgnoreCase)) ||
+            (!string.IsNullOrWhiteSpace(_itdlController.LocalNameCpa) &&
+             string.Equals(node.NameCpa, _itdlController.LocalNameCpa, StringComparison.OrdinalIgnoreCase));
+
+        if (isMyNode)
+        {
+            double? speedMps = fix.SpeedKnots.HasValue ? fix.SpeedKnots.Value * 0.514444 : null;
+            var gpsPos = new GpsPosition(
+                fix.Latitude,
+                fix.Longitude,
+                fix.AltitudeMeters,
+                speedMps,
+                fix.CourseDegrees,
+                fix.UtcTimestamp);
+
+            MapVm.ApplyExternalHarrisPosition(gpsPos, node.NameCpa);
+            return;
+        }
+
+        // Otro radio autorizado en el Plan CSV (ej. FURTIVO) -> pintar como unidad amiga en COP
+        CopVm.RegisterHarrisTrack(node, fix);
+    }
+
+    private void OnLocalPositionReceived(object? sender, GpsPosition position)
+    {
+        if (string.IsNullOrWhiteSpace(_itdlController.LocalIpHost))
+            return;
+
+        byte[]? myId = _planRegistry.GetIdTacticoForIp(_itdlController.LocalIpHost);
+        if (myId is not { Length: > 0 })
+            return;
+
+        string myCallSign = _itdlController.LocalNameCpa ?? "LOCAL";
+        _ = _missionDb.SaveLocalPositionIfMovedAsync(
+            myId,
+            myCallSign,
+            position.Latitude,
+            position.Longitude,
+            position.Altitude ?? 0.0);
+    }
+
 }
