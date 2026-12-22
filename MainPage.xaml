@@ -947,42 +947,236 @@
                 <!-- 3. PANEL CARTOGRAFÍA OFFLINE -->
                 <ScrollView Grid.Row="1" IsVisible="{Binding IsMapsPanelOpen}">
                     <VerticalStackLayout Spacing="10">
+
+                        <!-- IMPORTAR MBTILES + ESTADO -->
+                        <Border Padding="10"
+                                BackgroundColor="#111827"
+                                Stroke="#334155"
+                                StrokeShape="RoundRectangle 8">
+                            <VerticalStackLayout Spacing="8">
+                                <Label Text="CARTOGRAFÍA BASE OFFLINE (.mbtiles)"
+                                       TextColor="#34D399"
+                                       FontSize="11"
+                                       FontAttributes="Bold" />
+
+                                <Label Text="{Binding OfflineMapsVm.ActiveMapStatusText}"
+                                       TextColor="#E2E8F0"
+                                       FontSize="11" />
+
+                                <Grid ColumnDefinitions="*, Auto" ColumnSpacing="8">
+                                    <Button Grid.Column="0"
+                                            Text="+ IMPORTAR .MBTILES"
+                                            Command="{Binding OfflineMapsVm.ImportMbTilesCommand}"
+                                            BackgroundColor="#059669"
+                                            TextColor="#F8FAFC"
+                                            FontSize="11"
+                                            FontAttributes="Bold"
+                                            HeightRequest="38"
+                                            CornerRadius="6" />
+
+                                    <Button Grid.Column="1"
+                                            Text="IR A ZONA"
+                                            IsVisible="{Binding OfflineMapsVm.HasActiveOfflineMap}"
+                                            Command="{Binding OfflineMapsVm.CenterOnActiveMapCommand}"
+                                            BackgroundColor="#1E293B"
+                                            BorderColor="#38BDF8"
+                                            BorderWidth="1"
+                                            TextColor="#38BDF8"
+                                            FontSize="11"
+                                            FontAttributes="Bold"
+                                            HeightRequest="38"
+                                            Padding="10,0"
+                                            CornerRadius="6" />
+                                </Grid>
+
+                                <HorizontalStackLayout Spacing="8"
+                                                       IsVisible="{Binding OfflineMapsVm.IsBusy}">
+                                    <ActivityIndicator IsRunning="{Binding OfflineMapsVm.IsBusy}"
+                                                       Color="#34D399"
+                                                       HeightRequest="18"
+                                                       WidthRequest="18" />
+                                    <Label Text="Importando mapa..."
+                                           TextColor="#94A3B8"
+                                           FontSize="11"
+                                           VerticalOptions="Center" />
+                                </HorizontalStackLayout>
+
+                                <Label Text="{Binding OfflineMapsVm.StatusMessage}"
+                                       TextColor="#94A3B8"
+                                       FontSize="10" />
+                            </VerticalStackLayout>
+                        </Border>
+
+                        <!-- SWITCH OPSEC OPENSTREETMAP -->
                         <Border Padding="10"
                                 BackgroundColor="#111827"
                                 Stroke="#334155"
                                 StrokeShape="RoundRectangle 8">
                             <Grid ColumnDefinitions="*, Auto" ColumnSpacing="8">
                                 <VerticalStackLayout Grid.Column="0" Spacing="2" VerticalOptions="Center">
-                                    <Label Text="Etiquetas en mapa (POIs / AOIs / Trazas)"
+                                    <Label Text="Mapa online (OpenStreetMap)"
                                            TextColor="#E2E8F0"
                                            FontSize="12"
                                            FontAttributes="Bold" />
-                                    <Label Text="Las tropas amigas mantienen su CallSign siempre visible."
+                                    <Label Text="OPSEC: se apaga al activar un mapa offline. Úsalo solo en laboratorio."
                                            TextColor="#94A3B8"
                                            FontSize="10" />
                                 </VerticalStackLayout>
                                 <Switch Grid.Column="1"
-                                        IsToggled="{Binding CopVm.ShowMapLabels}"
-                                        OnColor="#22C55E"
+                                        IsToggled="{Binding OfflineMapsVm.IsOsmEnabled}"
+                                        OnColor="#F59E0B"
                                         ThumbColor="#F8FAFC"
                                         VerticalOptions="Center" />
                             </Grid>
                         </Border>
 
-                        <Border Padding="12"
+                        <!-- MAPAS INSTALADOS EN EL DISPOSITIVO -->
+                        <Border Padding="10"
                                 BackgroundColor="#111827"
                                 Stroke="#334155"
                                 StrokeShape="RoundRectangle 8">
-                            <VerticalStackLayout Spacing="6">
-                                <Label Text="CAPAS Y MAPAS OFFLINE"
-                                       TextColor="#34D399"
-                                       FontSize="11"
-                                       FontAttributes="Bold" />
-                                <Label Text="Espacio reservado para selección de cartografía offline (.mbtiles / capas locales) y control de visibilidad de capas tácticas."
-                                       TextColor="#CBD5E1"
-                                       FontSize="12" />
+                            <VerticalStackLayout Spacing="8">
+                                <Grid ColumnDefinitions="*, Auto">
+                                    <Label Grid.Column="0"
+                                           Text="MAPAS GUARDADOS EN DISPOSITIVO"
+                                           TextColor="#38BDF8"
+                                           FontSize="11"
+                                           FontAttributes="Bold"
+                                           VerticalOptions="Center" />
+                                    <Button Grid.Column="1"
+                                            Text="DESACTIVAR"
+                                            IsVisible="{Binding OfflineMapsVm.HasActiveOfflineMap}"
+                                            Command="{Binding OfflineMapsVm.DeactivateOfflineMapCommand}"
+                                            BackgroundColor="Transparent"
+                                            TextColor="#F87171"
+                                            FontSize="10"
+                                            FontAttributes="Bold"
+                                            Padding="6,0"
+                                            HeightRequest="26" />
+                                </Grid>
+
+                                <Label Text="Sin archivos .mbtiles guardados todavía."
+                                       IsVisible="{Binding OfflineMapsVm.HasNoMaps}"
+                                       TextColor="#64748B"
+                                       FontSize="11" />
+
+                                <CollectionView ItemsSource="{Binding OfflineMapsVm.Maps}"
+                                                IsVisible="{Binding OfflineMapsVm.HasMaps}"
+                                                SelectionMode="None">
+                                    <CollectionView.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:OfflineMapItemViewModel">
+                                            <Border Margin="0,0,0,6"
+                                                    Padding="8"
+                                                    BackgroundColor="#0F172A"
+                                                    Stroke="{Binding BorderStroke}"
+                                                    StrokeThickness="1"
+                                                    StrokeShape="RoundRectangle 6">
+                                                <Grid ColumnDefinitions="*, Auto" ColumnSpacing="6">
+                                                    <VerticalStackLayout Grid.Column="0" Spacing="2" VerticalOptions="Center">
+                                                        <HorizontalStackLayout Spacing="6">
+                                                            <Label Text="{Binding DisplayName}"
+                                                                   TextColor="#F8FAFC"
+                                                                   FontSize="12"
+                                                                   FontAttributes="Bold"
+                                                                   LineBreakMode="TailTruncation" />
+                                                            <Label Text="[ACTIVO]"
+                                                                   IsVisible="{Binding IsActive}"
+                                                                   TextColor="#22C55E"
+                                                                   FontSize="10"
+                                                                   FontAttributes="Bold"
+                                                                   VerticalOptions="Center" />
+                                                        </HorizontalStackLayout>
+                                                        <Label Text="{Binding SummaryLine}"
+                                                               TextColor="#94A3B8"
+                                                               FontSize="10" />
+                                                    </VerticalStackLayout>
+
+                                                    <HorizontalStackLayout Grid.Column="1" Spacing="4" VerticalOptions="Center">
+                                                        <Button Text="USAR"
+                                                                IsVisible="{Binding IsNotActive}"
+                                                                Command="{Binding ActivateCommand}"
+                                                                BackgroundColor="#0284C7"
+                                                                TextColor="#F8FAFC"
+                                                                FontSize="10"
+                                                                FontAttributes="Bold"
+                                                                Padding="8,0"
+                                                                HeightRequest="30"
+                                                                CornerRadius="5" />
+                                                        <Button Text="IR"
+                                                                IsVisible="{Binding IsActive}"
+                                                                Command="{Binding CenterCommand}"
+                                                                BackgroundColor="#1E293B"
+                                                                BorderColor="#38BDF8"
+                                                                BorderWidth="1"
+                                                                TextColor="#38BDF8"
+                                                                FontSize="10"
+                                                                FontAttributes="Bold"
+                                                                Padding="8,0"
+                                                                HeightRequest="30"
+                                                                CornerRadius="5" />
+                                                        <Button Text="✕"
+                                                                Command="{Binding DeleteCommand}"
+                                                                BackgroundColor="#450A0A"
+                                                                TextColor="#FCA5A5"
+                                                                FontSize="11"
+                                                                FontAttributes="Bold"
+                                                                WidthRequest="30"
+                                                                HeightRequest="30"
+                                                                Padding="0"
+                                                                CornerRadius="5" />
+                                                    </HorizontalStackLayout>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </CollectionView.ItemTemplate>
+                                </CollectionView>
                             </VerticalStackLayout>
                         </Border>
+
+                        <!-- VISIBILIDAD DE CAPAS TÁCTICAS -->
+                        <Border Padding="10"
+                                BackgroundColor="#111827"
+                                Stroke="#334155"
+                                StrokeShape="RoundRectangle 8">
+                            <VerticalStackLayout Spacing="8">
+                                <Label Text="CAPAS TÁCTICAS EN PANTALLA"
+                                       TextColor="#94A3B8"
+                                       FontSize="11"
+                                       FontAttributes="Bold" />
+
+                                <Grid ColumnDefinitions="*, Auto" ColumnSpacing="8">
+                                    <VerticalStackLayout Grid.Column="0" Spacing="2" VerticalOptions="Center">
+                                        <Label Text="Etiquetas (POIs / AOIs / Trazas)"
+                                               TextColor="#E2E8F0"
+                                               FontSize="12"
+                                               FontAttributes="Bold" />
+                                        <Label Text="Las tropas amigas mantienen su CallSign visible."
+                                               TextColor="#94A3B8"
+                                               FontSize="10" />
+                                    </VerticalStackLayout>
+                                    <Switch Grid.Column="1"
+                                            IsToggled="{Binding CopVm.ShowMapLabels}"
+                                            OnColor="#22C55E"
+                                            ThumbColor="#F8FAFC"
+                                            VerticalOptions="Center" />
+                                </Grid>
+
+                                <Grid ColumnDefinitions="*, Auto, *, Auto" ColumnSpacing="6" RowDefinitions="Auto, Auto" RowSpacing="4">
+                                    <Label Grid.Row="0" Grid.Column="0" Text="Trazas" TextColor="#CBD5E1" FontSize="11" VerticalOptions="Center" />
+                                    <Switch Grid.Row="0" Grid.Column="1" IsToggled="{Binding OfflineMapsVm.ShowTracksLayer}" OnColor="#22C55E" />
+
+                                    <Label Grid.Row="0" Grid.Column="2" Text="POIs" TextColor="#CBD5E1" FontSize="11" VerticalOptions="Center" />
+                                    <Switch Grid.Row="0" Grid.Column="3" IsToggled="{Binding OfflineMapsVm.ShowPoisLayer}" OnColor="#22C55E" />
+
+                                    <Label Grid.Row="1" Grid.Column="0" Text="AOIs" TextColor="#CBD5E1" FontSize="11" VerticalOptions="Center" />
+                                    <Switch Grid.Row="1" Grid.Column="1" IsToggled="{Binding OfflineMapsVm.ShowAoisLayer}" OnColor="#22C55E" />
+
+                                    <Label Grid.Row="1" Grid.Column="2" Text="Estelas" TextColor="#CBD5E1" FontSize="11" VerticalOptions="Center" />
+                                    <Switch Grid.Row="1" Grid.Column="3" IsToggled="{Binding OfflineMapsVm.ShowTrailsLayer}" OnColor="#22C55E" />
+                                </Grid>
+                            </VerticalStackLayout>
+                        </Border>
+
                     </VerticalStackLayout>
                 </ScrollView>
 

@@ -36,7 +36,7 @@ namespace SICOTAM
             builder.Services.AddSingleton<ITacticalLogService, InMemoryTacticalLogService>();
             builder.Services.AddSingleton<IMissionDatabaseService, SqlCipherMissionDatabaseService>();
             builder.Services.AddSingleton<ITacticalCatalogService, SqliteTacticalCatalogService>();
-
+            builder.Services.AddSingleton<IOfflineMapStorageService, OfflineMapStorageService>();
 
             // ViewModels
             builder.Services.AddTransient<StartViewModel>();
@@ -47,6 +47,8 @@ namespace SICOTAM
             builder.Services.AddSingleton<MainViewModel>();
             builder.Services.AddSingleton<CopViewModel>();
             builder.Services.AddSingleton<DrawingViewModel>();
+            builder.Services.AddSingleton<OfflineMapsViewModel>();
+
 
             // Vistas
             builder.Services.AddTransient<SplashPage>();

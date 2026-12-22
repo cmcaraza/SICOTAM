@@ -5,6 +5,8 @@ using Mapsui.Tiling;
 using SICOTAM.Mapping;
 using SICOTAM.Models;
 using SICOTAM.ViewModels;
+using Mapsui.Tiling.Layers;
+
 
 namespace SICOTAM;
 
@@ -13,6 +15,9 @@ public partial class MainPage : ContentPage
     private readonly MainViewModel _viewModel;
     private readonly TacticalMapLayerManager _layerManager = new();
     private MyLocationLayer? _miUbicacionLayer;
+    private ILayer? _osmLayer;
+    private ILayer? _offlineTileLayer;
+    private SqliteMbTilesTileSource? _activeMbTilesSource;
     private bool _primerCentrado = true;
     private bool _eventsAttached;
 
@@ -24,24 +29,32 @@ public partial class MainPage : ContentPage
 
         InicializarMapa();
     }
-
     private void InicializarMapa()
     {
         var mapa = new Mapsui.Map();
-        mapa.Layers.Add(OpenStreetMap.CreateTileLayer("SICOTAM"));
 
-        // Orden visual táctico: AOIs debajo -> Borrador -> Historicos -> POIs -> Tracks encima
+        // Orden visual táctico: Base offline/OSM (índice 0) -> AOIs -> Estelas -> POIs -> Tracks -> Ubicación
         _layerManager.AttachToMap(mapa);
 
         _miUbicacionLayer = new MyLocationLayer(mapa);
         mapa.Layers.Add(_miUbicacionLayer);
 
         mapa.Tapped += OnMapTapped;
-
-        var (x, y) = SphericalMercator.FromLonLat(-102.5528, 23.6345);
-        mapa.Navigator.CenterOnAndZoomTo(new MPoint(x, y), 4500);
-
         mapControl.Map = mapa;
+
+        // Cargar estado offline persistido antes de tocar OSM (garantiza OPSEC desde el arranque)
+        _viewModel.OfflineMapsVm.Initialize();
+        ApplyBaseMapLayers(_viewModel.OfflineMapsVm.ActiveMapInfo, _viewModel.OfflineMapsVm.IsOsmEnabled);
+
+        if (_viewModel.OfflineMapsVm.ActiveMapInfo is { } savedMap)
+        {
+            CenterMapOnOfflineBounds(savedMap);
+        }
+        else
+        {
+            var (x, y) = SphericalMercator.FromLonLat(-102.5528, 23.6345);
+            mapa.Navigator.CenterOnAndZoomTo(new MPoint(x, y), 4500);
+        }
     }
 
     protected override async void OnAppearing()
@@ -106,6 +119,16 @@ public partial class MainPage : ContentPage
         _viewModel.CopVm.CenterOnCoordinatesRequested += OnCenterOnCoordinatesRequested;
         _viewModel.CopVm.MapLabelsVisibilityChanged += SyncAllCopLayers;
         _viewModel.DrawingVm.DraftAoiChanged += OnDraftAoiChanged;
+
+        _viewModel.OfflineMapsVm.BaseMapChanged += OnBaseMapChanged;
+        _viewModel.OfflineMapsVm.CenterOnOfflineMapRequested += OnCenterOnOfflineMapRequested;
+        _viewModel.OfflineMapsVm.TacticalLayersVisibilityChanged += OnTacticalLayersVisibilityChanged;
+        ApplyTacticalLayersVisibility(
+            _viewModel.OfflineMapsVm.ShowTracksLayer,
+            _viewModel.OfflineMapsVm.ShowPoisLayer,
+            _viewModel.OfflineMapsVm.ShowAoisLayer,
+            _viewModel.OfflineMapsVm.ShowTrailsLayer);
+
         _eventsAttached = true;
     }
 
@@ -122,6 +145,10 @@ public partial class MainPage : ContentPage
         _viewModel.CopVm.CenterOnCoordinatesRequested -= OnCenterOnCoordinatesRequested;
         _viewModel.CopVm.MapLabelsVisibilityChanged -= SyncAllCopLayers;
         _viewModel.DrawingVm.DraftAoiChanged -= OnDraftAoiChanged;
+        _viewModel.OfflineMapsVm.BaseMapChanged -= OnBaseMapChanged;
+        _viewModel.OfflineMapsVm.CenterOnOfflineMapRequested -= OnCenterOnOfflineMapRequested;
+        _viewModel.OfflineMapsVm.TacticalLayersVisibilityChanged -= OnTacticalLayersVisibilityChanged;
+
         _eventsAttached = false;
     }
 
@@ -280,4 +307,105 @@ public partial class MainPage : ContentPage
             }
         });
     }
+
+    private void OnBaseMapChanged(OfflineMapInfo? activeMap, bool isOsmEnabled)
+    {
+        if (MainThread.IsMainThread)
+        {
+            ApplyBaseMapLayers(activeMap, isOsmEnabled);
+            return;
+        }
+
+        MainThread.BeginInvokeOnMainThread(() => ApplyBaseMapLayers(activeMap, isOsmEnabled));
+    }
+
+    private void ApplyBaseMapLayers(OfflineMapInfo? activeMap, bool isOsmEnabled)
+    {
+        if (mapControl.Map is not { } mapa)
+            return;
+
+        if (_offlineTileLayer is not null)
+        {
+            mapa.Layers.Remove(_offlineTileLayer);
+            _offlineTileLayer = null;
+        }
+
+        _activeMbTilesSource?.Dispose();
+        _activeMbTilesSource = null;
+
+        if (_osmLayer is not null)
+        {
+            mapa.Layers.Remove(_osmLayer);
+        }
+
+        int insertIndex = 0;
+
+        if (isOsmEnabled)
+        {
+            _osmLayer ??= OpenStreetMap.CreateTileLayer("SICOTAM");
+            mapa.Layers.Insert(insertIndex, _osmLayer);
+            insertIndex++;
+        }
+
+        if (activeMap is not null && File.Exists(activeMap.FilePath))
+        {
+            try
+            {
+                _activeMbTilesSource = new SqliteMbTilesTileSource(activeMap.FilePath);
+                _offlineTileLayer = new TileLayer(_activeMbTilesSource)
+                {
+                    Name = $"Offline_{activeMap.DisplayName}"
+                };
+
+                mapa.Layers.Insert(insertIndex, _offlineTileLayer);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[OfflineMap] Error cargando MBTiles: {ex.Message}");
+                _activeMbTilesSource?.Dispose();
+                _activeMbTilesSource = null;
+                _offlineTileLayer = null;
+            }
+        }
+    }
+
+    private void OnCenterOnOfflineMapRequested(OfflineMapInfo mapInfo)
+    {
+        MainThread.BeginInvokeOnMainThread(() => CenterMapOnOfflineBounds(mapInfo));
+    }
+
+    private void CenterMapOnOfflineBounds(OfflineMapInfo mapInfo)
+    {
+        if (mapControl.Map is not { } mapa)
+            return;
+
+        var (x, y) = SphericalMercator.FromLonLat(mapInfo.CenterLon, mapInfo.CenterLat);
+        int targetZoom = Math.Clamp(mapInfo.MinZoom + 2, mapInfo.MinZoom, mapInfo.MaxZoom);
+        double targetRes = 156543.03392804097 / Math.Pow(2, targetZoom);
+
+        mapa.Navigator.CenterOnAndZoomTo(new MPoint(x, y), targetRes);
+    }
+
+    private void OnTacticalLayersVisibilityChanged(bool showTracks, bool showPois, bool showAois, bool showTrails)
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
+            ApplyTacticalLayersVisibility(showTracks, showPois, showAois, showTrails));
+    }
+
+    private void ApplyTacticalLayersVisibility(bool showTracks, bool showPois, bool showAois, bool showTrails)
+    {
+        _layerManager.TracksLayer.Enabled = showTracks;
+        _layerManager.TracksLayer.DataHasChanged();
+
+        _layerManager.PoisLayer.Enabled = showPois;
+        _layerManager.PoisLayer.DataHasChanged();
+
+        _layerManager.AoisLayer.Enabled = showAois;
+        _layerManager.AoisLayer.DataHasChanged();
+
+        _layerManager.TrailsLayer.Enabled = showTrails;
+        _layerManager.TrailsLayer.DataHasChanged();
+    }
+
+
 }

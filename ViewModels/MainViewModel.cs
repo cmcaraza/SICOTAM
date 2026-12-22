@@ -30,6 +30,8 @@ public sealed partial class MainViewModel : ObservableObject
     public CopViewModel CopVm { get; }
     public DrawingViewModel DrawingVm { get; }
 
+    public OfflineMapsViewModel OfflineMapsVm { get; }
+
     [ObservableProperty]
     private string _missionSummaryText = "FOLIO: -- | ID: Detectando... | NODOS: 0";
 
@@ -154,7 +156,7 @@ public sealed partial class MainViewModel : ObservableObject
         IMissionDatabaseService missionDb,
         ITacticalCatalogService catalogService,
         IItdlBackgroundService backgroundService,
-        IHarrisNmeaListener harrisNmeaListener)
+        IHarrisNmeaListener harrisNmeaListener, OfflineMapsViewModel offlineMapsVm)
     {
         MapVm = mapVm ?? throw new ArgumentNullException(nameof(mapVm));
         ChatVm = chatVm ?? throw new ArgumentNullException(nameof(chatVm));
@@ -169,6 +171,8 @@ public sealed partial class MainViewModel : ObservableObject
         _logService = logService ?? throw new ArgumentNullException(nameof(logService));
         _missionDb = missionDb ?? throw new ArgumentNullException(nameof(missionDb));
         _catalogService = catalogService ?? throw new ArgumentNullException(nameof(catalogService));
+        OfflineMapsVm = offlineMapsVm ?? throw new ArgumentNullException(nameof(offlineMapsVm));
+
 
         ArgumentNullException.ThrowIfNull(backgroundService);
         backgroundService.TaskRemoved += OnAndroidTaskRemoved;
@@ -194,6 +198,12 @@ public sealed partial class MainViewModel : ObservableObject
             CopVm.IsSummaryPanelOpen = false;
             CopVm.IsRadialMenuOpen = false;
         }
+        if (value == TacticalPanel.Maps)
+        {
+            OfflineMapsVm.RefreshMaps();
+        }
+
+
     }
 
     public async Task InitializeItdlAsync()
