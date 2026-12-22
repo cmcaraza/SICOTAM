@@ -705,7 +705,7 @@ public sealed partial class CopViewModel : ObservableObject
         }
     }
 
-    // ==================== SELECCIÓN, RESUMEN Y ESTELA ====================
+    // ==================== SELECCIÓN, RESUMEN E HISTORICOS ====================
 
     public void SelectFeatureFromMap(TacticalObjectKind kind, string idTacticoHex)
     {
