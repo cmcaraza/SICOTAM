@@ -1,45 +1,91 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 using SICOTAM.Models;
+using SICOTAM.Protocol;
 using SICOTAM.Services;
 
+namespace SICOTAM.ViewModels;
 
-namespace SICOTAM.ViewModels
+public partial class MapViewModel : ObservableObject
 {
-   
-    public partial class MapViewModel : ObservableObject
+    private readonly IGpsService _gpsService;
+    private readonly ItdlNetworkOptions _networkOptions;
+
+    [ObservableProperty]
+    private string _coordinatesText = "GPS: Esperando señal...";
+
+    [ObservableProperty]
+    private GpsPosition? _currentPosition;
+
+    [ObservableProperty]
+    private bool _isUsingExternalGps;
+
+    public event EventHandler<GpsPosition>? PositionReceived;
+
+    public MapViewModel(IGpsService gpsService, ItdlNetworkOptions networkOptions)
     {
-        private readonly IGpsService _gpsService;
+        _gpsService = gpsService ?? throw new ArgumentNullException(nameof(gpsService));
+        _networkOptions = networkOptions ?? throw new ArgumentNullException(nameof(networkOptions));
+        _gpsService.PositionUpdated += OnInternalGpsPositionUpdated;
+    }
 
-        [ObservableProperty]
-        private string _coordinatesText = "GPS: Esperando señal...";
+    public async Task SetGpsSourceAsync(bool useExternalHarris)
+    {
+        IsUsingExternalGps = useExternalHarris;
 
-        [ObservableProperty]
-        private GpsPosition? _currentPosition;
-
-        public event EventHandler<GpsPosition>? PositionReceived;
-
-        public MapViewModel(IGpsService gpsService)
+        if (useExternalHarris)
         {
-            _gpsService = gpsService;
-            _gpsService.PositionUpdated += OnGpsPositionUpdated;
-
-        }
-
-        public Task StartTrackingAsync() => _gpsService.StartAsync();
-
-        public void StopTracking() => _gpsService.Stop();
-
-        private void OnGpsPositionUpdated(object? sender, GpsPosition position)
-        {
-
+            _gpsService.Stop();
             MainThread.BeginInvokeOnMainThread(() =>
-            {
-                CurrentPosition = position;
-                CoordinatesText = $"LAT: {position.Latitude:F5}  |  LON: {position.Longitude:F5}";
-                PositionReceived?.Invoke(this, position);
-            });
-
+                CoordinatesText = $"GPS EXT (HARRIS): Esperando NMEA :{_networkOptions.HarrisNmeaPort}...");
+        }
+        else
+        {
+            MainThread.BeginInvokeOnMainThread(() =>
+                CoordinatesText = "GPS INT: Buscando señal...");
+            await _gpsService.StartAsync();
         }
     }
 
+    public Task StartTrackingAsync()
+    {
+        if (IsUsingExternalGps)
+        {
+            MainThread.BeginInvokeOnMainThread(() =>
+                CoordinatesText = $"GPS EXT (HARRIS): Esperando NMEA :{_networkOptions.HarrisNmeaPort}...");
+            return Task.CompletedTask;
+        }
+
+        return _gpsService.StartAsync();
+    }
+
+    public void StopTracking()
+    {
+        _gpsService.Stop();
+    }
+
+    public void ApplyExternalHarrisPosition(GpsPosition position, string radioNameCpa)
+    {
+        if (!IsUsingExternalGps)
+            return;
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            CurrentPosition = position;
+            CoordinatesText = $"HARRIS ({radioNameCpa}) · {position.Latitude:F5}, {position.Longitude:F5}";
+            PositionReceived?.Invoke(this, position);
+        });
+    }
+
+    private void OnInternalGpsPositionUpdated(object? sender, GpsPosition position)
+    {
+        if (IsUsingExternalGps)
+            return;
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            CurrentPosition = position;
+            CoordinatesText = $"GPS · {position.Latitude:F5}, {position.Longitude:F5}";
+            PositionReceived?.Invoke(this, position);
+        });
+    }
 }

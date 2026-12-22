@@ -4,9 +4,19 @@ namespace SICOTAM.Services;
 
 public interface INetworkSettingsService
 {
+    event Action? SettingsChanged;
+
     ItdlNetworkOptions CurrentOptions { get; }
 
     void LoadIntoOptions();
-    bool TryValidateAndSave(string multicastIp, int port, int ttl, int heartbeatMs, out string errorMessage);
+
+    bool TryValidateAndSave(
+        string multicastIp,
+        int port,
+        int ttl,
+        int heartbeatMs,
+        int harrisNmeaPort,
+        out string errorMessage);
+
     void ResetToDefaults();
 }

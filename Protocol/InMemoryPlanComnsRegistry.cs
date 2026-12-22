@@ -7,6 +7,8 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
 {
     private sealed record PlanSnapshot(
         Dictionary<string, TacticalNode> NodesByIp,
+        Dictionary<string, TacticalNode> NodesByNameCpa,
+        Dictionary<string, TacticalNode> NodesByIpRadio,
         string Folio,
         string Algorithm,
         string FileName);
@@ -52,22 +54,38 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
         if (nodes is null)
             return false;
 
-        var nextMap = new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase);
+        var nextByIp = new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase);
+        var nextByNameCpa = new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase);
+        var nextByIpRadio = new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var node in nodes)
         {
             if (string.IsNullOrWhiteSpace(node.IpHost))
                 continue;
 
-            nextMap.TryAdd(node.IpHost.Trim(), node);
+            nextByIp.TryAdd(node.IpHost.Trim(), node);
+
+            if (!string.IsNullOrWhiteSpace(node.NameCpa))
+                nextByNameCpa.TryAdd(node.NameCpa.Trim(), node);
+
+            if (!string.IsNullOrWhiteSpace(node.IpRadio))
+                nextByIpRadio.TryAdd(node.IpRadio.Trim(), node);
         }
 
-        if (nextMap.Count == 0)
+        if (nextByIp.Count == 0)
             return false;
 
-        var nextSnapshot = new PlanSnapshot(nextMap, folio, algorithm, fileName);
+        var nextSnapshot = new PlanSnapshot(
+            nextByIp,
+            nextByNameCpa,
+            nextByIpRadio,
+            folio,
+            algorithm,
+            fileName);
+
         PlanSnapshot previous = Interlocked.Exchange(ref _snapshot, nextSnapshot);
         ZeroizeSnapshot(previous);
-        PlanUpdated?.Invoke(nextMap.Count);
+        PlanUpdated?.Invoke(nextByIp.Count);
         return true;
     }
 
@@ -129,8 +147,38 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
         return "DESCONOCIDO";
     }
 
+    public TacticalNode? GetNodeByNameCpa(string nameCpa)
+    {
+        if (string.IsNullOrWhiteSpace(nameCpa))
+            return null;
+
+        return Volatile.Read(ref _snapshot).NodesByNameCpa.TryGetValue(nameCpa.Trim(), out var node)
+            ? node
+            : null;
+    }
+
+    public TacticalNode? GetNodeByIpRadio(string ipRadio)
+    {
+        if (string.IsNullOrWhiteSpace(ipRadio))
+            return null;
+
+        return Volatile.Read(ref _snapshot).NodesByIpRadio.TryGetValue(ipRadio.Trim(), out var node)
+            ? node
+            : null;
+    }
+
+    public bool IsAuthorizedRadioIp(string ipRadio)
+    {
+        if (string.IsNullOrWhiteSpace(ipRadio))
+            return false;
+
+        return Volatile.Read(ref _snapshot).NodesByIpRadio.ContainsKey(ipRadio.Trim());
+    }
+
     private static PlanSnapshot CreateEmptySnapshot() =>
         new(new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase),
+            new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase),
+            new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase),
             string.Empty,
             string.Empty,
             string.Empty);

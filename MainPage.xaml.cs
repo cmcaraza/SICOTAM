@@ -30,7 +30,7 @@ public partial class MainPage : ContentPage
         var mapa = new Mapsui.Map();
         mapa.Layers.Add(OpenStreetMap.CreateTileLayer("SICOTAM"));
 
-        // Orden visual táctico: AOIs debajo -> Borrador -> Estelas -> POIs -> Tracks encima
+        // Orden visual táctico: AOIs debajo -> Borrador -> Historicos -> POIs -> Tracks encima
         _layerManager.AttachToMap(mapa);
 
         _miUbicacionLayer = new MyLocationLayer(mapa);

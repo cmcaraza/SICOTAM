@@ -5,9 +5,11 @@ using SICOTAM.ViewModels;
 using SICOTAM.Views;
 using SICOTAM.Persistence;
 using SICOTAM.Persistence.Catalogs;
-
+using SICOTAM.Protocol.Nmea;
 using Microsoft.Extensions.Logging;
 using SkiaSharp.Views.Maui.Controls.Hosting;
+
+
 
 namespace SICOTAM
 {
@@ -82,6 +84,9 @@ namespace SICOTAM
             // Motor de Red y Controlador ITDL
             builder.Services.AddSingleton<IItdlNetworkTransport, UdpMulticastTransport>();
             builder.Services.AddSingleton<IItdlController, ItdlDataLinkController>();
+            // Receptor NMEA de radios Harris Falcon III (UDP 10011)
+            builder.Services.AddSingleton<IHarrisNmeaListener, HarrisNmeaListener>();
+
 
 #if DEBUG
             builder.Logging.AddDebug();

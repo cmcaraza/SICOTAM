@@ -381,7 +381,7 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         }
         catch (Exception ex)
         {
-            _logService.Log("DB-ERR", $"Error cargando estela de track: {ex.Message}");
+            _logService.Log("DB-ERR", $"Error cargando el historico de track: {ex.Message}");
             return Array.Empty<TrackHistoryEntity>();
         }
     }

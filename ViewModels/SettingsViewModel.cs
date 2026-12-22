@@ -1,8 +1,10 @@
-﻿using System.Collections.ObjectModel;
+﻿//using Android.Telephony;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SICOTAM.Persistence.Catalogs;
 using SICOTAM.Services;
+using System.Collections.ObjectModel;
+using System.Xml;
 
 namespace SICOTAM.ViewModels;
 
@@ -35,12 +37,12 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public string ActiveTabSubtitle => ActiveTab switch
     {
-        SettingsTab.Network => "Parámetros de Red ITDL (UDP Multicast)",
+        SettingsTab.Network => "Parámetros de Red ITDL y Harris NMEA",
         SettingsTab.Catalogs => "Catálogos Tácticos Doctrinales (catalogs.db)",
         _ => "Configuración General"
     };
 
-    // --- Pestaña 1: Red ITDL (candado independiente) ---
+    // --- Parámetros de red ITDL y Harris NMEA ---
     [ObservableProperty]
     private string _multicastAddress = string.Empty;
 
@@ -54,6 +56,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     private string _heartbeatIntervalText = string.Empty;
 
     [ObservableProperty]
+    private string _harrisNmeaPortText = string.Empty;
+
+    [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
     [NotifyCanExecuteChangedFor(nameof(ResetDefaultsCommand))]
     private bool _isNetworkEditingEnabled;
@@ -64,21 +69,20 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     private bool _hasError;
 
-    // --- Pestaña 2: Catálogos tácticos (candado independiente) ---
+    // --- Catálogos tácticos (catalogs.db) ---
     public IReadOnlyList<CatalogOption> CatalogOptions { get; }
 
     public ObservableCollection<string> SelectedCatalogItems { get; } = [];
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(AddCatalogItemCommand))]
+    private bool _isCatalogEditingEnabled;
+
+    [ObservableProperty]
     private CatalogOption? _selectedCatalogOption;
 
     [ObservableProperty]
     private string _selectedCatalogSummary = "Cargando catálogos...";
-
-    [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(AddCatalogItemCommand))]
-    private bool _isCatalogEditingEnabled;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(AddCatalogItemCommand))]
@@ -91,7 +95,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private string _hashHexPreview = "--";
 
     [ObservableProperty]
-    private string _catalogStatusMessage = "Alta de catálogos bloqueada. Marca la casilla para agregar registros.";
+    private string _catalogStatusMessage = "Catálogos precargados desde doctrina ITZAMNÁ.";
 
     [ObservableProperty]
     private bool _catalogHasError;
@@ -159,14 +163,14 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         CatalogHasError = false;
 
-        if (value)
+        if (!value)
         {
-            CatalogStatusMessage = "Alta de catálogos habilitada. Escribe la descripción y pulsa AGREGAR.";
+            NewCatalogDescription = string.Empty;
+            CatalogStatusMessage = "Alta en catálogos bloqueada. Marca la casilla para agregar registros.";
         }
         else
         {
-            NewCatalogDescription = string.Empty;
-            CatalogStatusMessage = "Alta de catálogos bloqueada. Marca la casilla para agregar registros.";
+            CatalogStatusMessage = "Alta habilitada. Escribe la descripción y verifica el hash SHA-256.";
         }
     }
 
@@ -202,7 +206,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         if (!int.TryParse(PortText?.Trim(), out int port))
         {
             HasError = true;
-            StatusMessage = "El puerto UDP debe ser un número entero válido.";
+            StatusMessage = "El puerto UDP ITDL debe ser un número entero válido.";
             return;
         }
 
@@ -220,11 +224,19 @@ public sealed partial class SettingsViewModel : ObservableObject
             return;
         }
 
+        if (!int.TryParse(HarrisNmeaPortText?.Trim(), out int harrisNmeaPort))
+        {
+            HasError = true;
+            StatusMessage = "El puerto UDP Harris NMEA debe ser un número entero válido.";
+            return;
+        }
+
         if (!_networkSettings.TryValidateAndSave(
                 MulticastAddress,
                 port,
                 ttl,
                 heartbeatMs,
+                harrisNmeaPort,
                 out string errorMessage))
         {
             HasError = true;
@@ -234,7 +246,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         IsNetworkEditingEnabled = false;
         HasError = false;
-        StatusMessage = "Configuración ITDL guardada correctamente.";
+        StatusMessage = $"Configuración guardada (ITDL :{port} | Harris NMEA :{harrisNmeaPort}).";
     }
 
     [RelayCommand(CanExecute = nameof(IsNetworkEditingEnabled))]
@@ -243,7 +255,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         _networkSettings.ResetToDefaults();
         IsNetworkEditingEnabled = false;
         HasError = false;
-        StatusMessage = "Valores ITDL restaurados a fábrica (239.168.20.2:5005 | TTL 32 | HB 1000 ms).";
+        StatusMessage = "Valores restaurados a fábrica (239.168.20.2:5005 | TTL 32 | HB 1000 ms | NMEA :10011).";
     }
 
     private bool CanAddCatalogItem() =>
@@ -284,6 +296,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         PortText = opt.Port.ToString();
         TtlText = opt.MulticastTtl.ToString();
         HeartbeatIntervalText = opt.HeartbeatIntervalMs.ToString();
+        HarrisNmeaPortText = opt.HarrisNmeaPort.ToString();
     }
 
     private void RefreshSelectedCatalogList()

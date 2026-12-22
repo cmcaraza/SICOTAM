@@ -1440,7 +1440,7 @@
                            VerticalOptions="Center" />
 
                     <HorizontalStackLayout Grid.Column="1" Spacing="6" VerticalOptions="Center">
-                        <Button Text="ESTELA"
+                        <Button Text="HIST."
                                 Command="{Binding CopVm.ToggleActiveTrackTrailCommand}"
                                 IsVisible="{Binding CopVm.SelectedObject.CanShowTrail}"
                                 HeightRequest="32"

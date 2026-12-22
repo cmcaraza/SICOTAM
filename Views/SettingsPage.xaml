@@ -104,12 +104,27 @@
                                 </VerticalStackLayout>
                             </Grid>
 
-                            <Label Text="Intervalo Heartbeat (ms)" TextColor="#94A3B8" FontSize="12" />
-                            <Entry Text="{Binding HeartbeatIntervalText}"
-                                   IsEnabled="{Binding IsNetworkEditingEnabled}"
-                                   Keyboard="Numeric"
-                                   BackgroundColor="#070B12"
-                                   TextColor="White" />
+                            <Grid ColumnDefinitions="*, *" ColumnSpacing="10">
+                                <VerticalStackLayout Grid.Column="0" Spacing="4">
+                                    <Label Text="Heartbeat (ms)" TextColor="#94A3B8" FontSize="12" />
+                                    <Entry Text="{Binding HeartbeatIntervalText}"
+                                           IsEnabled="{Binding IsNetworkEditingEnabled}"
+                                           Keyboard="Numeric"
+                                           BackgroundColor="#070B12"
+                                           TextColor="White" />
+                                </VerticalStackLayout>
+
+                                <VerticalStackLayout Grid.Column="1" Spacing="4">
+                                    <Label Text="Puerto Harris NMEA" TextColor="#94A3B8" FontSize="12" />
+                                    <Entry Text="{Binding HarrisNmeaPortText}"
+                                           IsEnabled="{Binding IsNetworkEditingEnabled}"
+                                           Keyboard="Numeric"
+                                           BackgroundColor="#070B12"
+                                           TextColor="White"
+                                           Placeholder="10011"
+                                           PlaceholderColor="#475569" />
+                                </VerticalStackLayout>
+                            </Grid>
 
                             <Grid ColumnDefinitions="*, *" ColumnSpacing="10" Margin="0,6,0,0">
                                 <Button Grid.Column="0"
