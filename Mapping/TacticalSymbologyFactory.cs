@@ -64,6 +64,33 @@ public static class TacticalSymbologyFactory
 
     public static IStyle[] CreateTrackStyles(CopTrackItem track, bool showLabels)
     {
+        if (track.IsOwnUnit)
+        {
+            var ownIcon = new ImageStyle
+            {
+                Image = MilStd2525SymbolProvider.GetOwnPositionSvgUri(),
+                SymbolScale = 0.68,
+                SymbolRotation = track.Course,
+                RotateWithMap = true,
+                Opacity = track.IsRestored ? 0.72f : 1.0f
+            };
+
+            var ownLabel = new LabelStyle
+            {
+                Text = track.DisplayTitle,
+                ForeColor = new MapColor(56, 189, 248, 255),
+                BackColor = new MapBrush(new MapColor(7, 11, 18, 225)),
+                Font = new MapFont { Size = 11, Bold = true },
+                Offset = new Offset(0, -26),
+                HorizontalAlignment = LabelStyle.HorizontalAlignmentEnum.Center,
+                VerticalAlignment = LabelStyle.VerticalAlignmentEnum.Bottom,
+                MaxVisible = double.MaxValue
+            };
+
+            return [ownIcon, ownLabel];
+        }
+
+
         TacticalAffiliation affiliation = MilStd2525SymbolProvider.ResolveAffiliation(
             track.IdentityName,
             track.ClassName);
@@ -171,4 +198,13 @@ public static class TacticalSymbologyFactory
             Line = new Pen(color, 2.5) { PenStyle = PenStyle.Dash }
         };
     }
+
+    public static IStyle CreateOwnTrailStyle()
+    {
+        return new VectorStyle
+        {
+            Line = new Pen(new MapColor(34, 211, 238, 225), 3.2)
+        };
+    }
+
 }

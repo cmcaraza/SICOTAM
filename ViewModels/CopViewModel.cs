@@ -26,6 +26,12 @@ public sealed partial class CopViewModel : ObservableObject
     private readonly ConcurrentDictionary<string, CopTrackItem> _tracksById = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CopPoiItem> _poisById = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CopAoiItem> _aoisById = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _ownTrailSync = new();
+    private readonly List<(double Lon, double Lat)> _ownTrailPoints = [];
+    private string? _ownTrackIdHex;
+
+    public event Action<IReadOnlyList<(double Lon, double Lat)>>? OwnTrailChanged;
+
 
     private TacticalObjectKind _radialTargetKind;
     private string _radialTargetIdHex = string.Empty;
@@ -41,6 +47,16 @@ public sealed partial class CopViewModel : ObservableObject
     public event Action<IReadOnlyList<(double Lon, double Lat)>, bool>? ActiveTrailChanged;
     public event Action<double, double>? CenterOnCoordinatesRequested;
     public event Action? MapLabelsVisibilityChanged;
+
+
+    [ObservableProperty]
+    private bool _showOwnTrail = true;
+
+    [ObservableProperty]
+    private string _ownTrailStatusText = "Ruta propia: 0 puntos registrados (cada ≥ 10 m).";
+
+    partial void OnShowOwnTrailChanged(bool value) => PublishOwnTrail();
+
 
     [ObservableProperty]
     private string _copSummaryText = "COP: 0T · 0P · 0A";
@@ -111,6 +127,7 @@ public sealed partial class CopViewModel : ObservableObject
         _itdlController.TrackReceived += OnTrackReceived;
         _itdlController.PoiReceived += OnPoiReceived;
         _itdlController.AoiReceived += OnAoiReceived;
+
     }
 
     public IReadOnlyCollection<CopTrackItem> GetTracksSnapshot() => _tracksById.Values.ToArray();
@@ -375,6 +392,7 @@ public sealed partial class CopViewModel : ObservableObject
         _aoisById.Clear();
 
         IReadOnlyList<TrackHistoryEntity> savedTracks = await _missionDb.GetLatestTracksAsync().ConfigureAwait(false);
+        
         foreach (var entity in savedTracks)
         {
             if (entity.IsLocal)
@@ -481,6 +499,46 @@ public sealed partial class CopViewModel : ObservableObject
                 entity.UpdatedUtcMs);
         }
 
+        IReadOnlyList<TrackHistoryEntity> ownHistory = await _missionDb.GetOwnRouteTrailAsync(500).ConfigureAwait(false);
+        lock (_ownTrailSync)
+        {
+            _ownTrailPoints.Clear();
+            foreach (var pt in ownHistory)
+            {
+                _ownTrailPoints.Add((pt.LonTrack, pt.LatTrack));
+            }
+        }
+
+        if (ownHistory.Count > 0)
+        {
+            var lastOwn = ownHistory[^1];
+            _ownTrackIdHex = lastOwn.IdTacticoHex;
+            _tracksById[lastOwn.IdTacticoHex] = new CopTrackItem(
+                lastOwn.IdTacticoHex,
+                string.IsNullOrWhiteSpace(lastOwn.CallSignTrack) ? "MI POSICIÓN" : lastOwn.CallSignTrack,
+                "AMIGO",
+                "UNIDADPROPIA",
+                "TIERRA",
+                lastOwn.LatTrack,
+                lastOwn.LonTrack,
+                lastOwn.AltitudTrack,
+                lastOwn.CursoTrack,
+                lastOwn.VelTrack,
+                Mmsi: 0, Mod1: 0, Mod2: 0, Mod3: 0,
+                "Última posición propia restaurada de misión",
+                "#38BDF8",
+                IsFriendly: true,
+                IsRestored: true,
+                IsManual: false,
+                IsTransmitted: false,
+                lastOwn.ReceivedUtcMs,
+                IsOwnUnit: true);
+        }
+
+        PublishOwnTrail();
+
+
+
         RefreshUiCollections();
         TracksChanged?.Invoke();
         PoisChanged?.Invoke();
@@ -517,6 +575,15 @@ public sealed partial class CopViewModel : ObservableObject
         TracksChanged?.Invoke();
         PoisChanged?.Invoke();
         AoisChanged?.Invoke();
+
+
+        lock (_ownTrailSync)
+        {
+            _ownTrailPoints.Clear();
+        }
+        _ownTrackIdHex = null;
+        PublishOwnTrail();
+
     }
 
     // ==================== MENÚ RADIAL TIPO ATAK ====================
@@ -799,6 +866,18 @@ public sealed partial class CopViewModel : ObservableObject
     {
         if (SelectedObject is not { Kind: TacticalObjectKind.Track } current)
             return;
+
+        if (!string.IsNullOrWhiteSpace(_ownTrackIdHex) &&
+            string.Equals(current.IdTacticoHex, _ownTrackIdHex, StringComparison.OrdinalIgnoreCase))
+        {
+            MainThread.BeginInvokeOnMainThread(() =>
+            {
+                ShowOwnTrail = !ShowOwnTrail;
+                IsActiveTrailVisible = ShowOwnTrail;
+            });
+            return;
+        }
+
 
         if (IsActiveTrailVisible)
         {
@@ -1274,7 +1353,8 @@ public sealed partial class CopViewModel : ObservableObject
     private void RefreshUiCollections()
     {
         var tracksSnap = _tracksById.Values
-            .OrderByDescending(t => t.IsFriendly)
+            .OrderByDescending(t => t.IsOwnUnit)
+            .ThenByDescending(t => t.IsFriendly)
             .ThenBy(t => t.DisplayTitle, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
@@ -1303,4 +1383,157 @@ public sealed partial class CopViewModel : ObservableObject
             CopSummaryText = summary;
         });
     }
+
+    public IReadOnlyList<(double Lon, double Lat)> GetOwnTrailSnapshot()
+    {
+        lock (_ownTrailSync)
+        {
+            return ShowOwnTrail ? _ownTrailPoints.ToArray() : Array.Empty<(double, double)>();
+        }
+    }
+
+    public void UpdateOwnPosition(
+        byte[] ownIdBytes,
+        string callSign,
+        string? role,
+        double latitude,
+        double longitude,
+        double? altitudeMeters,
+        double? speedMps,
+        double? courseDegrees,
+        bool isExternalHarris)
+    {
+        if (ownIdBytes is not { Length: > 0 })
+            return;
+
+        string idHex = Convert.ToHexString(ownIdBytes);
+        string previousId = _ownTrackIdHex ?? string.Empty;
+
+        // Si antes teníamos ID de respaldo y ahora llegó el del Plan CSV, sustituir sin duplicar
+        if (!string.IsNullOrWhiteSpace(previousId) &&
+            !string.Equals(previousId, idHex, StringComparison.OrdinalIgnoreCase))
+        {
+            _tracksById.TryRemove(previousId, out _);
+        }
+
+        _ownTrackIdHex = idHex;
+
+        float currentCourse = 0f;
+        if (_tracksById.TryGetValue(idHex, out var existing))
+        {
+            currentCourse = existing.Course;
+        }
+
+        // En movimiento (>= 1.2 m/s) manda el rumbo real del GPS/Harris; detenido conserva la brújula
+        if (courseDegrees.HasValue && !double.IsNaN(courseDegrees.Value) &&
+            (speedMps ?? 0.0) >= 1.2)
+        {
+            currentCourse = NormalizeDegrees((float)courseDegrees.Value);
+        }
+
+        string dimName = ResolveDimensionFromRole(role);
+        float altitudeFt = altitudeMeters.HasValue ? (float)(altitudeMeters.Value * 3.28084) : 0f;
+        float speedKnots = speedMps.HasValue ? (float)(speedMps.Value * 1.94384) : 0f;
+        string sourceDesc = isExternalHarris ? "Posición propia (GPS Externo Harris)" : "Posición propia (GPS Interno)";
+
+        var item = new CopTrackItem(
+            idHex,
+            string.IsNullOrWhiteSpace(callSign) ? "MI POSICIÓN" : callSign.Trim(),
+            "AMIGO",
+            "UNIDADPROPIA",
+            dimName,
+            latitude,
+            longitude,
+            altitudeFt,
+            currentCourse,
+            speedKnots,
+            Mmsi: 0,
+            Mod1: 0,
+            Mod2: 0,
+            Mod3: 0,
+            sourceDesc,
+            "#38BDF8",
+            IsFriendly: true,
+            IsRestored: false,
+            IsManual: false,
+            IsTransmitted: false,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            IsOwnUnit: true);
+
+        _tracksById[idHex] = item;
+        RefreshUiCollections();
+        TracksChanged?.Invoke();
+
+        if (SelectedObject is { Kind: TacticalObjectKind.Track } sel &&
+            string.Equals(sel.IdTacticoHex, idHex, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowTrackCard(item, keepTrailState: true);
+        }
+    }
+
+    public void UpdateOwnHeading(float headingDegrees)
+    {
+        string? ownId = _ownTrackIdHex;
+        if (string.IsNullOrWhiteSpace(ownId) || !_tracksById.TryGetValue(ownId, out var existing))
+            return;
+
+        float normalized = NormalizeDegrees(headingDegrees);
+        _tracksById[ownId] = existing with { Course = normalized };
+        TracksChanged?.Invoke();
+    }
+
+    public void AppendOwnTrailPoint(double latitude, double longitude)
+    {
+        lock (_ownTrailSync)
+        {
+            if (_ownTrailPoints.Count > 0)
+            {
+                var last = _ownTrailPoints[^1];
+                if (Math.Abs(last.Lat - latitude) < 1e-6 && Math.Abs(last.Lon - longitude) < 1e-6)
+                    return;
+            }
+
+            _ownTrailPoints.Add((longitude, latitude));
+        }
+
+        PublishOwnTrail();
+    }
+
+    [RelayCommand]
+    private void CenterOnOwnPosition()
+    {
+        if (!string.IsNullOrWhiteSpace(_ownTrackIdHex) &&
+            _tracksById.TryGetValue(_ownTrackIdHex, out var own))
+        {
+            CenterOnCoordinatesRequested?.Invoke(own.Latitude, own.Longitude);
+        }
+    }
+
+    private void PublishOwnTrail()
+    {
+        (double Lon, double Lat)[] snapshot;
+        int totalRecorded;
+        lock (_ownTrailSync)
+        {
+            totalRecorded = _ownTrailPoints.Count;
+            snapshot = ShowOwnTrail ? _ownTrailPoints.ToArray() : Array.Empty<(double, double)>();
+        }
+
+        string status = totalRecorded switch
+        {
+            0 => "Ruta propia: 0 puntos registrados (cada ≥ 10 m).",
+            1 => "Ruta propia: 1 punto inicial registrado (camina ≥ 10 m para trazar línea).",
+            _ => $"Ruta propia: {totalRecorded} puntos registrados (cada ≥ 10 m)."
+        };
+
+        MainThread.BeginInvokeOnMainThread(() => OwnTrailStatusText = status);
+        OwnTrailChanged?.Invoke(snapshot);
+    }
+
+    private static float NormalizeDegrees(float deg)
+    {
+        float mod = deg % 360f;
+        return mod < 0f ? mod + 360f : mod;
+    }
+
 }

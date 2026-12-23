@@ -75,16 +75,20 @@ public partial class MapViewModel : ObservableObject
             PositionReceived?.Invoke(this, position);
         });
     }
-
     private void OnInternalGpsPositionUpdated(object? sender, GpsPosition position)
     {
         if (IsUsingExternalGps)
             return;
 
+        string sourceTag = string.IsNullOrWhiteSpace(position.Provider) ? "GPS" : position.Provider;
+        string accLabel = position.AccuracyMeters.HasValue
+            ? $" ±{position.AccuracyMeters.Value:F0}m"
+            : string.Empty;
+
         MainThread.BeginInvokeOnMainThread(() =>
         {
             CurrentPosition = position;
-            CoordinatesText = $"GPS · {position.Latitude:F5}, {position.Longitude:F5}";
+            CoordinatesText = $"{sourceTag}{accLabel} · {position.Latitude:F5}, {position.Longitude:F5}";
             PositionReceived?.Invoke(this, position);
         });
     }

@@ -40,7 +40,7 @@
                              InputTransparent="True">
 
             <Label x:Name="TitleLabel"
-                   Text="SICOTAM"
+                   Text="SIMEDT"
                    TextColor="#F8FAFC"
                    FontSize="32"
                    FontAttributes="Bold"
@@ -67,7 +67,7 @@
                      ScaleX="0" />
 
             <Label x:Name="SubtitleLabel"
-                   Text="Sistema de Cooperación Táctico Móvil"
+                   Text="Sistema Móvil de Enlace de Datos Táctico"
                    TextColor="#E2E8F0"
                    FontSize="12"
                    FontAttributes="Bold"

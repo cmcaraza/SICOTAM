@@ -1,12 +1,13 @@
-﻿
-namespace SICOTAM.Models
+﻿namespace SICOTAM.Models;
+
+public sealed record GpsPosition(
+    double Latitude,
+    double Longitude,
+    double? Altitude,
+    double? Speed,
+    double? Course,
+    DateTime Timestamp)
 {
-    
-    public sealed record GpsPosition(
-        double Latitude,
-        double Longitude,
-        double? Altitude,
-        double? SpeedMeterPerSecond,
-        double? CourseDegrees,
-        DateTime TimestampUtc);
+    public double? AccuracyMeters { get; init; }
+    public string? Provider { get; init; }
 }

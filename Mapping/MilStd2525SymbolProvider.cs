@@ -26,6 +26,11 @@ public static class MilStd2525SymbolProvider
     private static readonly ConcurrentDictionary<string, string> PoiSvgCache =
         new(StringComparer.Ordinal);
 
+    private static readonly string OwnPositionSvgUri = "svg-content://" + BuildOwnPositionSvg();
+
+    public static string GetOwnPositionSvgUri() => OwnPositionSvgUri;
+
+
     public static TacticalAffiliation ResolveAffiliation(string? identityName, string? className)
     {
         // 1. Prioridad absoluta a track_identity (evita que class_track sobrescriba la identidad)
@@ -221,6 +226,15 @@ public static class MilStd2525SymbolProvider
             $"<polygon points=\"22,8 42,8 56,22 56,42 42,56 22,56 8,42 8,22\" fill=\"{fillHex}\" stroke=\"#0B1220\" stroke-width=\"3.5\"/>" +
             "<line x1=\"22\" y1=\"22\" x2=\"42\" y2=\"42\" stroke=\"#F8FAFC\" stroke-width=\"4.5\" stroke-linecap=\"round\"/>" +
             "<line x1=\"42\" y1=\"22\" x2=\"22\" y2=\"42\" stroke=\"#F8FAFC\" stroke-width=\"4.5\" stroke-linecap=\"round\"/>" +
+            "</svg>";
+    }
+    private static string BuildOwnPositionSvg()
+    {
+        return
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\">" +
+            "<circle cx=\"32\" cy=\"34\" r=\"22\" fill=\"#38BDF8\" fill-opacity=\"0.18\" stroke=\"#38BDF8\" stroke-width=\"1.8\" stroke-opacity=\"0.65\"/>" +
+            "<polygon points=\"32,5 54,54 32,43 10,54\" fill=\"#38BDF8\" stroke=\"#0B1220\" stroke-width=\"3.6\" stroke-linejoin=\"round\"/>" +
+            "<polygon points=\"32,14 44,44 32,37 20,44\" fill=\"#E0F2FE\" fill-opacity=\"0.9\"/>" +
             "</svg>";
     }
 }
