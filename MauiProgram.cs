@@ -37,6 +37,7 @@ namespace SICOTAM
             builder.Services.AddSingleton<ITacticalCatalogService, SqliteTacticalCatalogService>();
             builder.Services.AddSingleton<IOfflineMapStorageService, OfflineMapStorageService>();
             builder.Services.AddSingleton<IOfflineVectorStorageService, OfflineVectorStorageService>();
+            builder.Services.AddSingleton<IOwnPositionBftService, OwnPositionBftService>();
 
             // ViewModels
             builder.Services.AddTransient<StartViewModel>();

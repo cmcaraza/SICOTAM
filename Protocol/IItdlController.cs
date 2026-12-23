@@ -26,5 +26,6 @@ public interface IItdlController : IDisposable
     Task<bool> SendPoiAsync(PointOfInterest poi, CancellationToken cancellationToken = default);
     Task<bool> SendAoiAsync(AreaOfInterest aoi, CancellationToken cancellationToken = default);
 
+    Task<bool> SendBftPositionAsync(TacticalTrack track, CancellationToken cancellationToken = default);
 
 }

@@ -1,4 +1,5 @@
 ﻿using System.Collections.Concurrent;
+using SICOTAM.Models;
 
 namespace SICOTAM.Mapping;
 
@@ -26,14 +27,19 @@ public static class MilStd2525SymbolProvider
     private static readonly ConcurrentDictionary<string, string> PoiSvgCache =
         new(StringComparer.Ordinal);
 
-    private static readonly string OwnPositionSvgUri = "svg-content://" + BuildOwnPositionSvg();
+    private static readonly string OwnSilentSvgUri = "svg-content://" + BuildOwnPositionSvg(OwnPositionVisualState.Silent);
+    private static readonly string OwnTransmittingSvgUri = "svg-content://" + BuildOwnPositionSvg(OwnPositionVisualState.Transmitting);
+    private static readonly string OwnAlertSvgUri = "svg-content://" + BuildOwnPositionSvg(OwnPositionVisualState.Alert);
 
-    public static string GetOwnPositionSvgUri() => OwnPositionSvgUri;
-
+    public static string GetOwnPositionSvgUri(OwnPositionVisualState state = OwnPositionVisualState.Silent) => state switch
+    {
+        OwnPositionVisualState.Transmitting => OwnTransmittingSvgUri,
+        OwnPositionVisualState.Alert => OwnAlertSvgUri,
+        _ => OwnSilentSvgUri
+    };
 
     public static TacticalAffiliation ResolveAffiliation(string? identityName, string? className)
     {
-        // 1. Prioridad absoluta a track_identity (evita que class_track sobrescriba la identidad)
         string id = (identityName ?? string.Empty).Trim().ToUpperInvariant();
         switch (id)
         {
@@ -59,7 +65,6 @@ public static class MilStd2525SymbolProvider
                 return TacticalAffiliation.Unknown;
         }
 
-        // 2. Respaldo solo si track_identity vino vacío o no estándar
         string cls = (className ?? string.Empty).Trim().ToUpperInvariant();
         if (cls is "UNIDADPROPIA" or "AMIGO" or "FRIENDLY" or "POSIBLE AMIGO")
             return TacticalAffiliation.Friendly;
@@ -111,7 +116,6 @@ public static class MilStd2525SymbolProvider
             _ => "#FFFF80"
         };
 
-        // En ENEMIGO usamos glifo claro sobre rojo carmesí para máxima legibilidad
         string glyphColor = affiliation == TacticalAffiliation.Enemy ? "#FEF2F2" : "#0B1220";
         string frameMarkup = BuildFrameMarkup(affiliation, dimension, fillHex);
         string glyphMarkup = BuildDomainGlyphMarkup(dimension, glyphColor);
@@ -132,59 +136,43 @@ public static class MilStd2525SymbolProvider
 
         return (affiliation, dimension) switch
         {
-            // ==================== AMIGO (MIL-STD-2525D) ====================
-            // Aire: cúpula abierta por abajo
             (TacticalAffiliation.Friendly, TacticalBattleDimension.Air) =>
                 $"<path d=\"M 12,52 L 12,30 A 20,20 0 0,1 52,30 L 52,52 Z\" fill=\"{fillHex}\"/>" +
                 $"<path d=\"M 12,52 L 12,30 A 20,20 0 0,1 52,30 L 52,52\" fill=\"none\" stroke=\"{border}\" stroke-width=\"3.6\" stroke-linecap=\"round\"/>",
 
-            // Mar: círculo completo
             (TacticalAffiliation.Friendly, TacticalBattleDimension.Sea) =>
                 $"<circle cx=\"32\" cy=\"32\" r=\"21\" fill=\"{fillHex}\" stroke=\"{border}\" stroke-width=\"3.6\"/>",
 
-            // Tierra: rectángulo horizontal
             (TacticalAffiliation.Friendly, TacticalBattleDimension.Land) =>
                 $"<rect x=\"8\" y=\"15\" width=\"48\" height=\"34\" rx=\"2\" fill=\"{fillHex}\" stroke=\"{border}\" stroke-width=\"3.6\"/>",
 
-            // ==================== HOSTIL (MIL-STD-2525D) ====================
-            // Aire: techo en pico abierto por abajo
             (TacticalAffiliation.Hostile, TacticalBattleDimension.Air) =>
                 $"<path d=\"M 12,52 L 12,28 L 32,8 L 52,28 L 52,52 Z\" fill=\"{fillHex}\"/>" +
                 $"<path d=\"M 12,52 L 12,28 L 32,8 L 52,28 L 52,52\" fill=\"none\" stroke=\"{border}\" stroke-width=\"3.6\" stroke-linecap=\"round\" stroke-linejoin=\"miter\"/>",
 
-            // Mar / Tierra: rombo completo
             (TacticalAffiliation.Hostile, _) =>
                 $"<polygon points=\"32,6 58,32 32,58 6,32\" fill=\"{fillHex}\" stroke=\"{border}\" stroke-width=\"3.6\" stroke-linejoin=\"miter\"/>",
 
-            // ==================== ENEMIGO (2525D + doble filete distintivo) ====================
-            // Aire: techo en pico carmesí con filete interior blanco
             (TacticalAffiliation.Enemy, TacticalBattleDimension.Air) =>
                 $"<path d=\"M 12,52 L 12,28 L 32,8 L 52,28 L 52,52 Z\" fill=\"{fillHex}\"/>" +
                 $"<path d=\"M 12,52 L 12,28 L 32,8 L 52,28 L 52,52\" fill=\"none\" stroke=\"{border}\" stroke-width=\"3.8\" stroke-linecap=\"round\" stroke-linejoin=\"miter\"/>" +
                 "<path d=\"M 17,50 L 17,30 L 32,15 L 47,30 L 47,50\" fill=\"none\" stroke=\"#FEF2F2\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"miter\"/>",
 
-            // Mar / Tierra: rombo carmesí con filete interior blanco
             (TacticalAffiliation.Enemy, _) =>
                 $"<polygon points=\"32,6 58,32 32,58 6,32\" fill=\"{fillHex}\" stroke=\"{border}\" stroke-width=\"3.8\" stroke-linejoin=\"miter\"/>" +
                 "<polygon points=\"32,12 52,32 32,52 12,32\" fill=\"none\" stroke=\"#FEF2F2\" stroke-width=\"1.8\" stroke-linejoin=\"miter\"/>",
 
-            // ==================== NEUTRAL (MIL-STD-2525D) ====================
-            // Aire: rectángulo abierto por abajo
             (TacticalAffiliation.Neutral, TacticalBattleDimension.Air) =>
                 $"<path d=\"M 12,52 L 12,13 L 52,13 L 52,52 Z\" fill=\"{fillHex}\"/>" +
                 $"<path d=\"M 12,52 L 12,13 L 52,13 L 52,52\" fill=\"none\" stroke=\"{border}\" stroke-width=\"3.6\" stroke-linecap=\"round\" stroke-linejoin=\"miter\"/>",
 
-            // Mar / Tierra: cuadrado completo
             (TacticalAffiliation.Neutral, _) =>
                 $"<rect x=\"11\" y=\"11\" width=\"42\" height=\"42\" fill=\"{fillHex}\" stroke=\"{border}\" stroke-width=\"3.6\"/>",
 
-            // ==================== DESCONOCIDO (MIL-STD-2525D) ====================
-            // Aire: trébol de 3 lóbulos abierto por abajo
             (TacticalAffiliation.Unknown, TacticalBattleDimension.Air) =>
                 $"<path d=\"M 16,50 C 6,45 6,25 19,23 C 19,9 45,9 45,23 C 58,25 58,45 48,50 Z\" fill=\"{fillHex}\"/>" +
                 $"<path d=\"M 16,50 C 6,45 6,25 19,23 C 19,9 45,9 45,23 C 58,25 58,45 48,50\" fill=\"none\" stroke=\"{border}\" stroke-width=\"3.6\" stroke-linecap=\"round\"/>",
 
-            // Mar / Tierra: cuatrifolio de 4 lóbulos
             _ =>
                 $"<path d=\"M 20,20 C 20,6 44,6 44,20 C 58,20 58,44 44,44 C 44,58 20,58 20,44 C 6,44 6,20 20,20 Z\" fill=\"{fillHex}\" stroke=\"{border}\" stroke-width=\"3.6\"/>"
         };
@@ -194,16 +182,13 @@ public static class MilStd2525SymbolProvider
     {
         return dimension switch
         {
-            // Silueta aérea compacta
             TacticalBattleDimension.Air =>
                 $"<path d=\"M 32,23 L 34.5,31 L 43,34 L 43,36.5 L 34.5,35.5 L 33.8,41.5 L 37.5,43.5 L 37.5,45.5 L 32,44.2 L 26.5,45.5 L 26.5,43.5 L 30.2,41.5 L 29.5,35.5 L 21,36.5 L 21,34 L 29.5,31 Z\" fill=\"{color}\"/>",
 
-            // Silueta naval (casco + superestructura)
             TacticalBattleDimension.Sea =>
                 $"<path d=\"M 19,34 L 24,34 L 26,28 L 38,28 L 40,34 L 45,34 L 41.5,40.5 L 22.5,40.5 Z\" fill=\"{color}\"/>" +
                 $"<rect x=\"30.5\" y=\"23\" width=\"3\" height=\"5\" fill=\"{color}\"/>",
 
-            // Glifo terrestre (base de terreno + marcador táctico de unidad)
             _ =>
                 $"<line x1=\"21\" y1=\"39\" x2=\"43\" y2=\"39\" stroke=\"{color}\" stroke-width=\"3.2\" stroke-linecap=\"round\"/>" +
                 $"<path d=\"M 25,34 L 32,24 L 39,34 Z\" fill=\"{color}\"/>"
@@ -228,13 +213,34 @@ public static class MilStd2525SymbolProvider
             "<line x1=\"42\" y1=\"22\" x2=\"22\" y2=\"42\" stroke=\"#F8FAFC\" stroke-width=\"4.5\" stroke-linecap=\"round\"/>" +
             "</svg>";
     }
-    private static string BuildOwnPositionSvg()
+
+    private static string BuildOwnPositionSvg(OwnPositionVisualState state)
     {
-        return
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\">" +
-            "<circle cx=\"32\" cy=\"34\" r=\"22\" fill=\"#38BDF8\" fill-opacity=\"0.18\" stroke=\"#38BDF8\" stroke-width=\"1.8\" stroke-opacity=\"0.65\"/>" +
-            "<polygon points=\"32,5 54,54 32,43 10,54\" fill=\"#38BDF8\" stroke=\"#0B1220\" stroke-width=\"3.6\" stroke-linejoin=\"round\"/>" +
-            "<polygon points=\"32,14 44,44 32,37 20,44\" fill=\"#E0F2FE\" fill-opacity=\"0.9\"/>" +
-            "</svg>";
+        return state switch
+        {
+            // BFT ACTIVO (TX): Azul eléctrico brillante con halo de emisión
+            OwnPositionVisualState.Transmitting =>
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\">" +
+                "<circle cx=\"32\" cy=\"34\" r=\"24\" fill=\"#0EA5E9\" fill-opacity=\"0.24\" stroke=\"#0284C7\" stroke-width=\"2.4\"/>" +
+                "<polygon points=\"32,5 54,54 32,43 10,54\" fill=\"#0EA5E9\" stroke=\"#0B1220\" stroke-width=\"3.8\" stroke-linejoin=\"round\"/>" +
+                "<polygon points=\"32,14 44,44 32,37 20,44\" fill=\"#E0F2FE\" fill-opacity=\"0.95\"/>" +
+                "</svg>",
+
+            // ALERTA / ESPERA (Sin GNSS >20s o Sin Enlace): Rojo fosforescente con anillo punteado
+            OwnPositionVisualState.Alert =>
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\">" +
+                "<circle cx=\"32\" cy=\"34\" r=\"24\" fill=\"#FF2A4B\" fill-opacity=\"0.22\" stroke=\"#FF2A4B\" stroke-width=\"2.6\" stroke-dasharray=\"6,4\"/>" +
+                "<polygon points=\"32,5 54,54 32,43 10,54\" fill=\"#FF2A4B\" stroke=\"#0B1220\" stroke-width=\"3.8\" stroke-linejoin=\"round\"/>" +
+                "<polygon points=\"32,14 44,44 32,37 20,44\" fill=\"#FFE4E6\" fill-opacity=\"0.95\"/>" +
+                "</svg>",
+
+            // SILENCIO (BFT OFF / Solo local): Verde táctico vivo con halo negro (alto contraste en mapa claro)
+            _ =>
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\">" +
+                "<circle cx=\"32\" cy=\"34\" r=\"23\" fill=\"#0B1220\" fill-opacity=\"0.22\" stroke=\"#0B1220\" stroke-width=\"2.2\" stroke-opacity=\"0.78\"/>" +
+                "<polygon points=\"32,5 54,54 32,43 10,54\" fill=\"#22C55E\" stroke=\"#0B1220\" stroke-width=\"3.8\" stroke-linejoin=\"round\"/>" +
+                "<polygon points=\"32,14 44,44 32,37 20,44\" fill=\"#DCFCE7\" fill-opacity=\"0.92\"/>" +
+                "</svg>"
+        };
     }
 }
