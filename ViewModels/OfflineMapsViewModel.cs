@@ -53,9 +53,56 @@ public sealed partial class OfflineMapItemViewModel : ObservableObject
     private Task DeleteAsync() => _onDelete(this);
 }
 
+public sealed partial class OfflineVectorLayerItemViewModel : ObservableObject
+{
+    private static readonly Brush InactiveBorderBrush = new SolidColorBrush(Color.FromArgb("#334155"));
+
+    private readonly Action<OfflineVectorLayerItemViewModel, bool> _onToggleEnabled;
+    private readonly Action<OfflineVectorLayerItemViewModel> _onCenter;
+    private readonly Func<OfflineVectorLayerItemViewModel, Task> _onDelete;
+
+    public OfflineVectorLayerInfo Info { get; }
+
+    public string LayerKey => Info.LayerKey;
+    public string FileName => Info.FileName;
+    public string DisplayName => Info.DisplayName;
+    public string SummaryLine => Info.SummaryLine;
+    public Brush AccentBrush { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(BorderStroke))]
+    private bool _isEnabled;
+
+    public Brush BorderStroke => IsEnabled ? AccentBrush : InactiveBorderBrush;
+
+    public OfflineVectorLayerItemViewModel(
+        OfflineVectorLayerInfo info,
+        bool isEnabled,
+        Action<OfflineVectorLayerItemViewModel, bool> onToggleEnabled,
+        Action<OfflineVectorLayerItemViewModel> onCenter,
+        Func<OfflineVectorLayerItemViewModel, Task> onDelete)
+    {
+        Info = info;
+        _isEnabled = isEnabled;
+        _onToggleEnabled = onToggleEnabled;
+        _onCenter = onCenter;
+        _onDelete = onDelete;
+        AccentBrush = new SolidColorBrush(Color.FromArgb(info.AccentHex));
+    }
+
+    partial void OnIsEnabledChanged(bool value) => _onToggleEnabled(this, value);
+
+    [RelayCommand]
+    private void Center() => _onCenter(this);
+
+    [RelayCommand]
+    private Task DeleteAsync() => _onDelete(this);
+}
+
 public sealed partial class OfflineMapsViewModel : ObservableObject
 {
     private readonly IOfflineMapStorageService _storage;
+    private readonly IOfflineVectorStorageService _vectorStorage;
     private readonly IAppNavigationService _navigationService;
     private readonly ITacticalLogService _logService;
     private bool _suppressOsmNotify;
@@ -63,20 +110,28 @@ public sealed partial class OfflineMapsViewModel : ObservableObject
 
     public event Action<OfflineMapInfo?, bool>? BaseMapChanged;
     public event Action<OfflineMapInfo>? CenterOnOfflineMapRequested;
+    public event Action<IReadOnlyList<OfflineVectorLayerInfo>>? VectorLayersChanged;
+    public event Action<OfflineVectorLayerInfo>? CenterOnVectorLayerRequested;
     public event Action<bool, bool, bool, bool>? TacticalLayersVisibilityChanged;
 
     public ObservableCollection<OfflineMapItemViewModel> Maps { get; } = [];
+    public ObservableCollection<OfflineVectorLayerItemViewModel> VectorLayers { get; } = [];
 
     public OfflineMapInfo? ActiveMapInfo { get; private set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsNotBusy))]
     [NotifyCanExecuteChangedFor(nameof(ImportMbTilesCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ImportVectorCommand))]
     private bool _isBusy;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasNoMaps))]
     private bool _hasMaps;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNoVectorLayers))]
+    private bool _hasVectorLayers;
 
     [ObservableProperty]
     private bool _hasActiveOfflineMap;
@@ -86,6 +141,9 @@ public sealed partial class OfflineMapsViewModel : ObservableObject
 
     [ObservableProperty]
     private string _statusMessage = "Importa un archivo .mbtiles para operar 100 % sin conexión.";
+
+    [ObservableProperty]
+    private string _vectorStatusMessage = "Importa capas .gpkg o .geojson para encenderlas sobre el mapa base.";
 
     [ObservableProperty]
     private bool _isOsmEnabled = true;
@@ -104,13 +162,16 @@ public sealed partial class OfflineMapsViewModel : ObservableObject
 
     public bool IsNotBusy => !IsBusy;
     public bool HasNoMaps => !HasMaps;
+    public bool HasNoVectorLayers => !HasVectorLayers;
 
     public OfflineMapsViewModel(
         IOfflineMapStorageService storage,
+        IOfflineVectorStorageService vectorStorage,
         IAppNavigationService navigationService,
         ITacticalLogService logService)
     {
         _storage = storage ?? throw new ArgumentNullException(nameof(storage));
+        _vectorStorage = vectorStorage ?? throw new ArgumentNullException(nameof(vectorStorage));
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
         _logService = logService ?? throw new ArgumentNullException(nameof(logService));
     }
@@ -122,6 +183,14 @@ public sealed partial class OfflineMapsViewModel : ObservableObject
 
         _initialized = true;
         RefreshMaps();
+    }
+
+    public IReadOnlyList<OfflineVectorLayerInfo> GetEnabledVectorLayers()
+    {
+        return VectorLayers
+            .Where(v => v.IsEnabled)
+            .Select(v => v.Info)
+            .ToArray();
     }
 
     public void RefreshMaps()
@@ -158,6 +227,28 @@ public sealed partial class OfflineMapsViewModel : ObservableObject
 
         HasMaps = Maps.Count > 0;
         UpdateActiveStatusLabel();
+
+        RefreshVectorLayersList();
+    }
+
+    private void RefreshVectorLayersList()
+    {
+        IReadOnlyList<OfflineVectorLayerInfo> availableVectors = _vectorStorage.GetAvailableLayers();
+        IReadOnlySet<string> enabledKeys = _vectorStorage.GetEnabledLayerKeys();
+
+        VectorLayers.Clear();
+        foreach (OfflineVectorLayerInfo layer in availableVectors)
+        {
+            bool enabled = enabledKeys.Contains(layer.LayerKey);
+            VectorLayers.Add(new OfflineVectorLayerItemViewModel(
+                layer,
+                enabled,
+                ToggleVectorLayerEnabled,
+                CenterOnVectorItem,
+                DeleteVectorItemAsync));
+        }
+
+        HasVectorLayers = VectorLayers.Count > 0;
     }
 
     partial void OnIsOsmEnabledChanged(bool value)
@@ -206,6 +297,34 @@ public sealed partial class OfflineMapsViewModel : ObservableObject
             {
                 CenterOnOfflineMapRequested?.Invoke(ActiveMapInfo);
             }
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(IsNotBusy))]
+    private async Task ImportVectorAsync()
+    {
+        IsBusy = true;
+        VectorStatusMessage = "Leyendo y validando capas (.gpkg / .geojson)...";
+
+        try
+        {
+            OfflineVectorImportResult result = await _vectorStorage.ImportVectorFileAsync();
+            VectorStatusMessage = result.Message;
+
+            if (!result.Success || result.ImportedLayers.Count == 0)
+                return;
+
+            RefreshVectorLayersList();
+            VectorLayersChanged?.Invoke(GetEnabledVectorLayers());
+
+            OfflineVectorLayerInfo? target = result.ImportedLayers.FirstOrDefault(l => l.HasBounds)
+                ?? result.ImportedLayers[0];
+
+            CenterOnVectorLayerRequested?.Invoke(target);
         }
         finally
         {
@@ -290,7 +409,6 @@ public sealed partial class OfflineMapsViewModel : ObservableObject
         bool wasActive = item.IsActive;
         if (wasActive)
         {
-            // Libera el archivo SQLite en Mapsui antes de borrarlo del disco
             ActiveMapInfo = null;
             HasActiveOfflineMap = false;
             BaseMapChanged?.Invoke(null, IsOsmEnabled);
@@ -302,6 +420,45 @@ public sealed partial class OfflineMapsViewModel : ObservableObject
         StatusMessage = deleted
             ? $"Mapa '{item.DisplayName}' eliminado."
             : $"No se pudo eliminar '{item.DisplayName}'.";
+    }
+
+    private void ToggleVectorLayerEnabled(OfflineVectorLayerItemViewModel item, bool enabled)
+    {
+        _vectorStorage.SetLayerEnabled(item.LayerKey, enabled);
+        VectorStatusMessage = $"Capa '{item.DisplayName}' {(enabled ? "activada" : "ocultada")}.";
+        VectorLayersChanged?.Invoke(GetEnabledVectorLayers());
+    }
+
+    private void CenterOnVectorItem(OfflineVectorLayerItemViewModel item)
+    {
+        CenterOnVectorLayerRequested?.Invoke(item.Info);
+    }
+
+    private async Task DeleteVectorItemAsync(OfflineVectorLayerItemViewModel item)
+    {
+        int layersInFile = VectorLayers.Count(v =>
+            string.Equals(v.FileName, item.FileName, StringComparison.OrdinalIgnoreCase));
+
+        string extraWarning = layersInFile > 1
+            ? $"\n\nNota: este archivo contiene {layersInFile} capas y se eliminarán todas."
+            : string.Empty;
+
+        bool confirmed = await _navigationService.ShowConfirmationAsync(
+            "Eliminar capa vectorial",
+            $"¿Eliminar el archivo '{item.FileName}' ({item.Info.SizeLabel}) del dispositivo?{extraWarning}",
+            "Eliminar",
+            "Cancelar");
+
+        if (!confirmed)
+            return;
+
+        bool deleted = _vectorStorage.DeleteVectorFile(item.FileName);
+        RefreshVectorLayersList();
+        VectorLayersChanged?.Invoke(GetEnabledVectorLayers());
+
+        VectorStatusMessage = deleted
+            ? $"Archivo '{item.FileName}' eliminado."
+            : $"No se pudo eliminar '{item.FileName}'.";
     }
 
     private void UpdateActiveStatusLabel()

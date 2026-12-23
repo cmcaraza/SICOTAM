@@ -14,10 +14,15 @@ public partial class MainPage : ContentPage
 {
     private readonly MainViewModel _viewModel;
     private readonly TacticalMapLayerManager _layerManager = new();
-    private MyLocationLayer? _miUbicacionLayer;
+    private double _lastGpsSpeedMps;
+    private double _lastCompassHeading = double.NaN;
+    private DateTime _lastCompassUpdateUtc = DateTime.MinValue;
+    private bool _compassAttached;
     private ILayer? _osmLayer;
     private ILayer? _offlineTileLayer;
     private SqliteMbTilesTileSource? _activeMbTilesSource;
+    private readonly List<ILayer> _offlineVectorLayers = [];
+    private int _vectorReloadVersion;
     private bool _primerCentrado = true;
     private bool _eventsAttached;
 
@@ -36,15 +41,14 @@ public partial class MainPage : ContentPage
         // Orden visual táctico: Base offline/OSM (índice 0) -> AOIs -> Estelas -> POIs -> Tracks -> Ubicación
         _layerManager.AttachToMap(mapa);
 
-        _miUbicacionLayer = new MyLocationLayer(mapa);
-        mapa.Layers.Add(_miUbicacionLayer);
-
         mapa.Tapped += OnMapTapped;
         mapControl.Map = mapa;
 
         // Cargar estado offline persistido antes de tocar OSM (garantiza OPSEC desde el arranque)
         _viewModel.OfflineMapsVm.Initialize();
         ApplyBaseMapLayers(_viewModel.OfflineMapsVm.ActiveMapInfo, _viewModel.OfflineMapsVm.IsOsmEnabled);
+
+        _ = ReloadOfflineVectorLayersAsync(_viewModel.OfflineMapsVm.GetEnabledVectorLayers());
 
         if (_viewModel.OfflineMapsVm.ActiveMapInfo is { } savedMap)
         {
@@ -129,6 +133,10 @@ public partial class MainPage : ContentPage
             _viewModel.OfflineMapsVm.ShowAoisLayer,
             _viewModel.OfflineMapsVm.ShowTrailsLayer);
 
+        _viewModel.OfflineMapsVm.VectorLayersChanged += OnVectorLayersChanged;
+        _viewModel.OfflineMapsVm.CenterOnVectorLayerRequested += OnCenterOnVectorLayerRequested;
+        _viewModel.CopVm.OwnTrailChanged += OnOwnTrailChanged;
+        StartCompassHeading();
         _eventsAttached = true;
     }
 
@@ -148,6 +156,10 @@ public partial class MainPage : ContentPage
         _viewModel.OfflineMapsVm.BaseMapChanged -= OnBaseMapChanged;
         _viewModel.OfflineMapsVm.CenterOnOfflineMapRequested -= OnCenterOnOfflineMapRequested;
         _viewModel.OfflineMapsVm.TacticalLayersVisibilityChanged -= OnTacticalLayersVisibilityChanged;
+        _viewModel.OfflineMapsVm.VectorLayersChanged -= OnVectorLayersChanged;
+        _viewModel.OfflineMapsVm.CenterOnVectorLayerRequested -= OnCenterOnVectorLayerRequested;
+        _viewModel.CopVm.OwnTrailChanged -= OnOwnTrailChanged;
+        StopCompassHeading();
 
         _eventsAttached = false;
     }
@@ -236,6 +248,8 @@ public partial class MainPage : ContentPage
         OnTracksChanged();
         OnPoisChanged();
         OnAoisChanged();
+        _ = ReloadOfflineVectorLayersAsync(_viewModel.OfflineMapsVm.GetEnabledVectorLayers());
+        OnOwnTrailChanged(_viewModel.CopVm.GetOwnTrailSnapshot());
     }
 
     private void OnTracksChanged()
@@ -291,21 +305,93 @@ public partial class MainPage : ContentPage
         });
     }
 
+    private void OnOwnTrailChanged(IReadOnlyList<(double Lon, double Lat)> points)
+    {
+        MainThread.BeginInvokeOnMainThread(() => _layerManager.UpdateOwnTrail(points));
+    }
+
     private void OnPositionReceived(object? sender, GpsPosition position)
     {
+        var (lat, lon, _, speedMps, _, _) = position;
+        _lastGpsSpeedMps = speedMps ?? 0.0;
+
         MainThread.BeginInvokeOnMainThread(() =>
         {
-            var (x, y) = SphericalMercator.FromLonLat(position.Longitude, position.Latitude);
-            var puntoActual = new MPoint(x, y);
-
-            _miUbicacionLayer?.UpdateMyLocation(puntoActual, true);
-
             if (_primerCentrado && mapControl.Map is not null)
             {
-                mapControl.Map.Navigator.CenterOnAndZoomTo(puntoActual, 10);
+                var (x, y) = SphericalMercator.FromLonLat(lon, lat);
+                mapControl.Map.Navigator.CenterOnAndZoomTo(new MPoint(x, y), 10);
                 _primerCentrado = false;
             }
         });
+    }
+
+    private void StartCompassHeading()
+    {
+        if (_compassAttached || !Compass.Default.IsSupported)
+            return;
+
+        try
+        {
+            Compass.Default.ReadingChanged += OnCompassReadingChanged;
+            if (!Compass.Default.IsMonitoring)
+            {
+                Compass.Default.Start(SensorSpeed.UI, applyLowPassFilter: true);
+            }
+            _compassAttached = true;
+        }
+        catch
+        {
+        }
+    }
+
+    private void StopCompassHeading()
+    {
+        if (!_compassAttached)
+            return;
+
+        try
+        {
+            Compass.Default.ReadingChanged -= OnCompassReadingChanged;
+            if (Compass.Default.IsMonitoring)
+            {
+                Compass.Default.Stop();
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _compassAttached = false;
+        }
+    }
+
+    private void OnCompassReadingChanged(object? sender, CompassChangedEventArgs e)
+    {
+        // Si vas en vehículo o paso rápido, manda el rumbo real del GPS/Harris
+        if (_lastGpsSpeedMps >= 1.2)
+            return;
+
+        double heading = e.Reading.HeadingMagneticNorth;
+        if (double.IsNaN(heading) || double.IsInfinity(heading))
+            return;
+
+        DateTime now = DateTime.UtcNow;
+        if ((now - _lastCompassUpdateUtc).TotalMilliseconds < 250)
+            return;
+
+        if (!double.IsNaN(_lastCompassHeading))
+        {
+            double diff = Math.Abs(heading - _lastCompassHeading);
+            if (diff > 180.0) diff = 360.0 - diff;
+            if (diff < 5.0)
+                return;
+        }
+
+        _lastCompassHeading = heading;
+        _lastCompassUpdateUtc = now;
+        _viewModel.CopVm.UpdateOwnHeading((float)heading);
     }
 
     private void OnBaseMapChanged(OfflineMapInfo? activeMap, bool isOsmEnabled)
@@ -405,6 +491,105 @@ public partial class MainPage : ContentPage
 
         _layerManager.TrailsLayer.Enabled = showTrails;
         _layerManager.TrailsLayer.DataHasChanged();
+        _layerManager.OwnTrailLayer.Enabled = showTrails;
+        _layerManager.OwnTrailLayer.DataHasChanged();
+    }
+
+    private void OnVectorLayersChanged(IReadOnlyList<OfflineVectorLayerInfo> enabledLayers)
+    {
+        _ = ReloadOfflineVectorLayersAsync(enabledLayers);
+    }
+
+    private async Task ReloadOfflineVectorLayersAsync(IReadOnlyList<OfflineVectorLayerInfo> enabledLayers)
+    {
+        int version = Interlocked.Increment(ref _vectorReloadVersion);
+        bool showLabels = _viewModel.CopVm.ShowMapLabels;
+        var builtLayers = new List<ILayer>(enabledLayers.Count);
+
+        await Task.Run(() =>
+        {
+            foreach (OfflineVectorLayerInfo info in enabledLayers)
+            {
+                if (version != Volatile.Read(ref _vectorReloadVersion))
+                    return;
+
+                try
+                {
+                    builtLayers.Add(OfflineVectorReader.BuildMapsuiLayer(info, showLabels));
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[OfflineVector] Error cargando '{info.DisplayName}': {ex.Message}");
+                }
+            }
+        }).ConfigureAwait(false);
+
+        if (version != Volatile.Read(ref _vectorReloadVersion))
+            return;
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            if (version != Volatile.Read(ref _vectorReloadVersion) || mapControl.Map is not { } mapa)
+                return;
+
+            foreach (ILayer existing in _offlineVectorLayers)
+            {
+                mapa.Layers.Remove(existing);
+            }
+            _offlineVectorLayers.Clear();
+
+            // Insertar justo debajo de Tactical_AOIs (siempre arriba del mapa base y debajo de la COP)
+            int insertIndex = 0;
+            foreach (ILayer layer in mapa.Layers)
+            {
+                if (ReferenceEquals(layer, _layerManager.AoisLayer))
+                    break;
+                insertIndex++;
+            }
+
+            foreach (ILayer vectorLayer in builtLayers)
+            {
+                mapa.Layers.Insert(insertIndex, vectorLayer);
+                _offlineVectorLayers.Add(vectorLayer);
+                insertIndex++;
+            }
+        });
+    }
+
+    private void OnCenterOnVectorLayerRequested(OfflineVectorLayerInfo layerInfo)
+    {
+        MainThread.BeginInvokeOnMainThread(() => CenterMapOnVectorBounds(layerInfo));
+    }
+
+    private void CenterMapOnVectorBounds(OfflineVectorLayerInfo layerInfo)
+    {
+        if (mapControl.Map is not { } mapa)
+            return;
+
+        var (cx, cy) = SphericalMercator.FromLonLat(layerInfo.CenterLon, layerInfo.CenterLat);
+
+        if (layerInfo.HasBounds)
+        {
+            var (minX, minY) = SphericalMercator.FromLonLat(layerInfo.MinLon!.Value, layerInfo.MinLat!.Value);
+            var (maxX, maxY) = SphericalMercator.FromLonLat(layerInfo.MaxLon!.Value, layerInfo.MaxLat!.Value);
+
+            double spanX = Math.Abs(maxX - minX);
+            double spanY = Math.Abs(maxY - minY);
+
+            if (spanX > 10.0 || spanY > 10.0)
+            {
+                double viewW = mapa.Navigator.Viewport.Width > 0 ? mapa.Navigator.Viewport.Width : 800.0;
+                double viewH = mapa.Navigator.Viewport.Height > 0 ? mapa.Navigator.Viewport.Height : 450.0;
+                double resX = (spanX * 1.25) / viewW;
+                double resY = (spanY * 1.25) / viewH;
+                double targetRes = Math.Clamp(Math.Max(resX, resY), 2.0, 4500.0);
+
+                mapa.Navigator.CenterOnAndZoomTo(new MPoint(cx, cy), targetRes);
+                return;
+            }
+        }
+
+        mapa.Navigator.CenterOnAndZoomTo(new MPoint(cx, cy), 15.0);
     }
 
 

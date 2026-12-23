@@ -29,6 +29,8 @@ public sealed class TacticalMapLayerManager
     /// </summary>
     public IReadOnlyList<ILayer> InteractiveLayers { get; }
 
+    public MemoryLayer OwnTrailLayer { get; }
+
     public TacticalMapLayerManager()
     {
         AoisLayer = new MemoryLayer("Tactical_AOIs") { Style = null };
@@ -36,6 +38,8 @@ public sealed class TacticalMapLayerManager
         TrailsLayer = new MemoryLayer("Tactical_Trails") { Style = null };
         PoisLayer = new MemoryLayer("Tactical_POIs") { Style = null };
         TracksLayer = new MemoryLayer("Tactical_Tracks") { Style = null };
+        OwnTrailLayer = new MemoryLayer("Tactical_OwnTrail") { Style = null };
+
 
         InteractiveLayers = [TracksLayer, PoisLayer, AoisLayer];
     }
@@ -45,6 +49,7 @@ public sealed class TacticalMapLayerManager
         map.Layers.Add(AoisLayer);
         map.Layers.Add(DraftLayer);
         map.Layers.Add(TrailsLayer);
+        map.Layers.Add(OwnTrailLayer);
         map.Layers.Add(PoisLayer);
         map.Layers.Add(TracksLayer);
     }
@@ -53,7 +58,7 @@ public sealed class TacticalMapLayerManager
     {
         var features = new List<IFeature>(tracks.Count);
 
-        foreach (var track in tracks)
+        foreach (var track in tracks.OrderBy(t => t.IsOwnUnit))
         {
             var (x, y) = SphericalMercator.FromLonLat(track.Longitude, track.Latitude);
             var feature = new PointFeature(new MPoint(x, y));
@@ -240,6 +245,31 @@ public sealed class TacticalMapLayerManager
         TrailsLayer.DataHasChanged();
     }
 
+    public void UpdateOwnTrail(IReadOnlyList<(double Lon, double Lat)> points)
+    {
+        if (points.Count < 2)
+        {
+            OwnTrailLayer.Features = Array.Empty<IFeature>();
+            OwnTrailLayer.DataHasChanged();
+            return;
+        }
+
+        var coords = new NtsCoordinate[points.Count];
+        for (int i = 0; i < points.Count; i++)
+        {
+            var (x, y) = SphericalMercator.FromLonLat(points[i].Lon, points[i].Lat);
+            coords[i] = new NtsCoordinate(x, y);
+        }
+
+        var trailFeature = new GeometryFeature(new NtsLineString(coords));
+        trailFeature.Styles.Add(TacticalSymbologyFactory.CreateOwnTrailStyle());
+
+        OwnTrailLayer.Features = [trailFeature];
+        OwnTrailLayer.DataHasChanged();
+    }
+
+
+
     public void ClearAll()
     {
         AoisLayer.Features = Array.Empty<IFeature>();
@@ -253,5 +283,8 @@ public sealed class TacticalMapLayerManager
         TrailsLayer.DataHasChanged();
         PoisLayer.DataHasChanged();
         TracksLayer.DataHasChanged();
+        OwnTrailLayer.Features = Array.Empty<IFeature>();
+        OwnTrailLayer.DataHasChanged();
+
     }
 }

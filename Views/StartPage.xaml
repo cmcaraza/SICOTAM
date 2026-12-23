@@ -36,13 +36,13 @@
                              VerticalOptions="Center"
                              HorizontalOptions="Fill">
 
-            <Label Text="SICOTAM"
+            <Label Text="SIMEDT"
                    TextColor="LimeGreen"
                    FontSize="36"
                    FontAttributes="Bold"
                    HorizontalTextAlignment="Center" />
 
-            <Label Text="Sistema de Cooperación Táctica Móvil"
+            <Label Text="Sistema Móvil de Enlace de Datos Táctico"
                    TextColor="#CBD5E1"
                    FontSize="15"
                    HorizontalTextAlignment="Center" />

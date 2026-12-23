@@ -10,7 +10,7 @@ namespace SICOTAM.Persistence;
 
 public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
 {
-    private const double LocalMinDistanceMeters = 10.0;
+    private const double LocalMinDistanceMeters = 5.0;
     private static readonly TimeSpan RemoteTrackMinSaveInterval = TimeSpan.FromSeconds(5);
 
     private readonly ITacticalLogService _logService;
@@ -21,7 +21,8 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
     private SQLiteAsyncConnection? _connection;
     private string _activeFolio = string.Empty;
     private string _activeDbPath = string.Empty;
-    private (double Lat, double Lon)? _lastLocalSavedPoint;
+    private (double Lat, double Lon, DateTime Utc)? _lastLocalSavedPoint;
+    private (double Lat, double Lon)? _pendingLocalJump;
 
     public bool IsOpen => _connection is not null;
     public string ActiveFolio => _activeFolio;
@@ -190,20 +191,58 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         string localCallSign,
         double latitude,
         double longitude,
-        double altitude)
+        double altitude,
+        double? accuracyMeters = null)
     {
         SQLiteAsyncConnection? conn = _connection;
         if (conn is null || localIdTactico is not { Length: > 0 })
             return false;
 
+        // Para grabar un punto nuevo en el histórico, exigir precisión aceptable (<= 18 m)
+        if (accuracyMeters.HasValue && accuracyMeters.Value > 18.0)
+            return false;
+
+        DateTime nowUtc = DateTime.UtcNow;
+
         if (_lastLocalSavedPoint is { } prev)
         {
             double distMeters = CalculateHaversineMeters(prev.Lat, prev.Lon, latitude, longitude);
-            if (distMeters < LocalMinDistanceMeters)
+
+            // Paso mínimo de 5 m (y nunca menor al 50 % del error reportado para evitar ruido estando quieto)
+            double dynamicMinStep = accuracyMeters.HasValue
+                ? Math.Max(LocalMinDistanceMeters, accuracyMeters.Value * 0.5)
+                : LocalMinDistanceMeters;
+
+            if (distMeters < dynamicMinStep)
+            {
+                _pendingLocalJump = null;
                 return false;
+            }
+
+            double elapsedSec = Math.Max(0.5, (nowUtc - prev.Utc).TotalSeconds);
+            double impliedSpeedMps = distMeters / elapsedSec;
+
+            // Si es un salto brusco e irreal (> 35 m y > 45 m/s), exigir confirmación en el siguiente fix
+            if (distMeters > 35.0 && impliedSpeedMps > 45.0)
+            {
+                if (_pendingLocalJump is { } pending &&
+                    CalculateHaversineMeters(pending.Lat, pending.Lon, latitude, longitude) <= 30.0)
+                {
+                    _pendingLocalJump = null;
+                }
+                else
+                {
+                    _pendingLocalJump = (latitude, longitude);
+                    return false;
+                }
+            }
+            else
+            {
+                _pendingLocalJump = null;
+            }
         }
 
-        _lastLocalSavedPoint = (latitude, longitude);
+        _lastLocalSavedPoint = (latitude, longitude, nowUtc);
 
         var entity = new TrackHistoryEntity
         {
@@ -285,7 +324,6 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         }
     }
 
-
     public async Task<bool> SaveManualTrackAsync(TacticalTrack track, string? localIpHost = null)
     {
         SQLiteAsyncConnection? conn = _connection;
@@ -332,7 +370,6 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             return false;
         }
     }
-
 
     public async Task<IReadOnlyList<TrackHistoryEntity>> GetLatestTracksAsync()
     {
@@ -381,7 +418,32 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         }
         catch (Exception ex)
         {
-            _logService.Log("DB-ERR", $"Error cargando el historico de track: {ex.Message}");
+            _logService.Log("DB-ERR", $"Error cargando estela de track: {ex.Message}");
+            return Array.Empty<TrackHistoryEntity>();
+        }
+    }
+
+    public async Task<IReadOnlyList<TrackHistoryEntity>> GetOwnRouteTrailAsync(int maxPoints = 500)
+    {
+        SQLiteAsyncConnection? conn = _connection;
+        if (conn is null || maxPoints <= 0)
+            return Array.Empty<TrackHistoryEntity>();
+
+        try
+        {
+            List<TrackHistoryEntity> points = await conn.Table<TrackHistoryEntity>()
+                .Where(t => t.IsLocal)
+                .OrderByDescending(t => t.Id)
+                .Take(maxPoints)
+                .ToListAsync()
+                .ConfigureAwait(false);
+
+            points.Reverse();
+            return points;
+        }
+        catch (Exception ex)
+        {
+            _logService.Log("DB-ERR", $"Error cargando ruta propia: {ex.Message}");
             return Array.Empty<TrackHistoryEntity>();
         }
     }
@@ -424,7 +486,6 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             _logService.Log("DB-ERR", $"Error guardando POI: {ex.Message}");
         }
     }
-
 
     public async Task<IReadOnlyList<PoiEntity>> GetAllPoisAsync()
     {
@@ -500,7 +561,6 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             return Array.Empty<AoiEntity>();
         }
     }
-
 
     public async Task<TrackHistoryEntity?> GetLatestTrackByIdAsync(string idTacticoHex)
     {
@@ -611,7 +671,6 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         }
     }
 
-
     private async Task<bool> OpenInternalAsync(string folio, byte[] missionKey)
     {
         await CloseInternalAsync().ConfigureAwait(false);
@@ -646,6 +705,7 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             _activeFolio = safeFolio;
             _activeDbPath = dbPath;
             _lastLocalSavedPoint = null;
+            _pendingLocalJump = null;
             _lastRemoteTrackSavedUtc.Clear();
 
             _logService.Log("DB", $"SQLCipher listo (Folio: {safeFolio})");
@@ -670,6 +730,7 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         _activeFolio = string.Empty;
         _activeDbPath = string.Empty;
         _lastLocalSavedPoint = null;
+        _pendingLocalJump = null;
         _lastRemoteTrackSavedUtc.Clear();
     }
 

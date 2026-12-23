@@ -9,7 +9,7 @@ namespace SICOTAM.Platforms.Android;
 [Service(
     Name = "com.edt.sicotamApi.ItdlForegroundService",
     Exported = false,
-    ForegroundServiceType = ForegroundService.TypeConnectedDevice)]
+    ForegroundServiceType = ForegroundService.TypeConnectedDevice | ForegroundService.TypeLocation)]
 public sealed class ItdlForegroundService : Service
 {
     public const string ChannelId = "sicotam_itdl_channel";
@@ -61,7 +61,15 @@ public sealed class ItdlForegroundService : Service
 
         if (OperatingSystem.IsAndroidVersionAtLeast(29))
         {
-            StartForeground(NotificationId, notification, ForegroundService.TypeConnectedDevice);
+            bool hasLocationPerm =
+                CheckSelfPermission(global::Android.Manifest.Permission.AccessFineLocation) == Permission.Granted ||
+                CheckSelfPermission(global::Android.Manifest.Permission.AccessCoarseLocation) == Permission.Granted;
+
+            ForegroundService fgsType = hasLocationPerm
+                ? (ForegroundService.TypeConnectedDevice | ForegroundService.TypeLocation)
+                : ForegroundService.TypeConnectedDevice;
+
+            StartForeground(NotificationId, notification, fgsType);
         }
         else
         {

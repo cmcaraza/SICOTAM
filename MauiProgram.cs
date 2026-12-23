@@ -30,13 +30,13 @@ namespace SICOTAM
                 });
 
             // Servicios (SOLID - Inversión de Dependencias)
-            builder.Services.AddSingleton<IGpsService, MauiGpsService>();
             builder.Services.AddSingleton<IPlanComnsPickerService, MauiPlanComnsPickerService>();
             builder.Services.AddSingleton<IAppNavigationService, MauiAppNavigationService>();
             builder.Services.AddSingleton<ITacticalLogService, InMemoryTacticalLogService>();
             builder.Services.AddSingleton<IMissionDatabaseService, SqlCipherMissionDatabaseService>();
             builder.Services.AddSingleton<ITacticalCatalogService, SqliteTacticalCatalogService>();
             builder.Services.AddSingleton<IOfflineMapStorageService, OfflineMapStorageService>();
+            builder.Services.AddSingleton<IOfflineVectorStorageService, OfflineVectorStorageService>();
 
             // ViewModels
             builder.Services.AddTransient<StartViewModel>();
@@ -68,10 +68,12 @@ namespace SICOTAM
 
             // Servicios nativos de red Wi-Fi / Multicast por plataforma
 #if ANDROID
+            builder.Services.AddSingleton<IGpsService, SICOTAM.Platforms.Android.AndroidGpsService>();
             builder.Services.AddSingleton<IMulticastLockService, SICOTAM.Platforms.Android.AndroidMulticastLockService>();
             builder.Services.AddSingleton<IWifiNetworkMonitorService, SICOTAM.Platforms.Android.AndroidWifiNetworkMonitorService>();
             builder.Services.AddSingleton<IItdlBackgroundService, SICOTAM.Platforms.Android.AndroidItdlBackgroundService>();
 #else
+            builder.Services.AddSingleton<IGpsService, MauiGpsService>();
             builder.Services.AddSingleton<IMulticastLockService, NoOpMulticastLockService>();
             builder.Services.AddSingleton<IWifiNetworkMonitorService, NoOpWifiNetworkMonitorService>();
             builder.Services.AddSingleton<IItdlBackgroundService, NoOpItdlBackgroundService>();

@@ -7,6 +7,7 @@ using SICOTAM.Persistence.Catalogs;
 using SICOTAM.Protocol;
 using SICOTAM.Services;
 using SICOTAM.Protocol.Nmea;
+using System.Text;
 
 
 namespace SICOTAM.ViewModels;
@@ -564,20 +565,62 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void OnLocalPositionReceived(object? sender, GpsPosition position)
     {
-        if (string.IsNullOrWhiteSpace(_itdlController.LocalIpHost))
-            return;
+        var (lat, lon, altMeters, speedMps, courseDeg, _) = position;
+        var (ownId, callSign, role) = ResolveOwnTacticalIdentity();
 
-        byte[]? myId = _planRegistry.GetIdTacticoForIp(_itdlController.LocalIpHost);
-        if (myId is not { Length: > 0 })
-            return;
+        CopVm.UpdateOwnPosition(
+            ownId,
+            callSign,
+            role,
+            lat,
+            lon,
+            altMeters,
+            speedMps,
+            courseDeg,
+            MapVm.IsUsingExternalGps);
 
-        string myCallSign = _itdlController.LocalNameCpa ?? "LOCAL";
-        _ = _missionDb.SaveLocalPositionIfMovedAsync(
-            myId,
-            myCallSign,
-            position.Latitude,
-            position.Longitude,
-            position.Altitude ?? 0.0);
+        _ = PersistOwnPointAndRefreshTrailAsync(ownId, callSign, lat, lon, altMeters ?? 0.0, position.AccuracyMeters);
+    }
+
+    private async Task PersistOwnPointAndRefreshTrailAsync(
+        byte[] ownId,
+        string callSign,
+        double latitude,
+        double longitude,
+        double altitudeMeters,
+        double? accuracyMeters)
+    {
+        bool saved = await _missionDb.SaveLocalPositionIfMovedAsync(
+            ownId,
+            callSign,
+            latitude,
+            longitude,
+            altitudeMeters,
+            accuracyMeters).ConfigureAwait(false);
+
+        if (saved)
+        {
+            CopVm.AppendOwnTrailPoint(latitude, longitude);
+        }
+    }
+
+    private (byte[] IdTactico, string CallSign, string Role) ResolveOwnTacticalIdentity()
+    {
+        if (!string.IsNullOrWhiteSpace(_itdlController.LocalIpHost))
+        {
+            byte[]? csvId = _planRegistry.GetIdTacticoForIp(_itdlController.LocalIpHost);
+            if (csvId is { Length: > 0 })
+            {
+                string name = _itdlController.LocalNameCpa ?? "LOCAL";
+                string role = _planRegistry.GetNodeByNameCpa(name)?.Role ?? "TIERRA";
+                return (csvId, name, role);
+            }
+        }
+
+        // Respaldo determinista por Folio cuando operas sin Wi-Fi táctico en subred del CSV
+        string folio = string.IsNullOrWhiteSpace(_planRegistry.ActiveFolio) ? "SIN_FOLIO" : _planRegistry.ActiveFolio;
+        byte[] fallbackId = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"OWN|{folio}"));
+        return (fallbackId, "MI POSICIÓN", "TIERRA");
     }
 
 }

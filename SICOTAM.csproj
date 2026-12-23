@@ -21,7 +21,7 @@
 		<Nullable>enable</Nullable>
 
 		<!-- Display name -->
-		<ApplicationTitle>ITAMS-PROTO</ApplicationTitle>
+		<ApplicationTitle>SIMEDT</ApplicationTitle>
 
 		<!-- App Identifier -->
 		<ApplicationId>com.companyname.itamsproto</ApplicationId>

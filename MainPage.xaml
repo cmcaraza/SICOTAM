@@ -1133,6 +1133,100 @@
                             </VerticalStackLayout>
                         </Border>
 
+                        <!-- CAPAS VECTORIALES OFFLINE (.gpkg / .geojson) -->
+                        <Border Padding="10"
+                                BackgroundColor="#111827"
+                                Stroke="#334155"
+                                StrokeShape="RoundRectangle 8">
+                            <VerticalStackLayout Spacing="8">
+                                <Label Text="CAPAS VECTORIALES (.gpkg / .geojson)"
+                                       TextColor="#38BDF8"
+                                       FontSize="11"
+                                       FontAttributes="Bold" />
+
+                                <Button Text="+ IMPORTAR .GPKG / .GEOJSON"
+                                        Command="{Binding OfflineMapsVm.ImportVectorCommand}"
+                                        BackgroundColor="#0284C7"
+                                        TextColor="#F8FAFC"
+                                        FontSize="11"
+                                        FontAttributes="Bold"
+                                        HeightRequest="38"
+                                        CornerRadius="6" />
+
+                                <Label Text="{Binding OfflineMapsVm.VectorStatusMessage}"
+                                       TextColor="#94A3B8"
+                                       FontSize="10" />
+
+                                <Label Text="Sin capas vectoriales importadas todavía."
+                                       IsVisible="{Binding OfflineMapsVm.HasNoVectorLayers}"
+                                       TextColor="#64748B"
+                                       FontSize="11" />
+
+                                <VerticalStackLayout BindableLayout.ItemsSource="{Binding OfflineMapsVm.VectorLayers}"
+                                                     IsVisible="{Binding OfflineMapsVm.HasVectorLayers}"
+                                                     Spacing="6">
+                                    <BindableLayout.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:OfflineVectorLayerItemViewModel">
+                                            <Border Padding="8"
+                                                    BackgroundColor="#0F172A"
+                                                    Stroke="{Binding BorderStroke}"
+                                                    StrokeThickness="1"
+                                                    StrokeShape="RoundRectangle 6">
+                                                <Grid ColumnDefinitions="*, Auto" ColumnSpacing="6">
+                                                    <VerticalStackLayout Grid.Column="0" Spacing="2" VerticalOptions="Center">
+                                                        <HorizontalStackLayout Spacing="6">
+                                                            <Border WidthRequest="8"
+                                                                    HeightRequest="8"
+                                                                    StrokeThickness="0"
+                                                                    StrokeShape="RoundRectangle 4"
+                                                                    Background="{Binding AccentBrush}"
+                                                                    VerticalOptions="Center" />
+                                                            <Label Text="{Binding DisplayName}"
+                                                                   TextColor="#F8FAFC"
+                                                                   FontSize="12"
+                                                                   FontAttributes="Bold"
+                                                                   LineBreakMode="TailTruncation" />
+                                                        </HorizontalStackLayout>
+                                                        <Label Text="{Binding SummaryLine}"
+                                                               TextColor="#94A3B8"
+                                                               FontSize="10" />
+                                                    </VerticalStackLayout>
+
+                                                    <HorizontalStackLayout Grid.Column="1" Spacing="4" VerticalOptions="Center">
+                                                        <Switch IsToggled="{Binding IsEnabled}"
+                                                                OnColor="#22C55E"
+                                                                ThumbColor="#F8FAFC"
+                                                                VerticalOptions="Center" />
+                                                        <Button Text="IR"
+                                                                Command="{Binding CenterCommand}"
+                                                                BackgroundColor="#1E293B"
+                                                                BorderColor="#38BDF8"
+                                                                BorderWidth="1"
+                                                                TextColor="#38BDF8"
+                                                                FontSize="10"
+                                                                FontAttributes="Bold"
+                                                                Padding="8,0"
+                                                                HeightRequest="30"
+                                                                CornerRadius="5" />
+                                                        <Button Text="✕"
+                                                                Command="{Binding DeleteCommand}"
+                                                                BackgroundColor="#450A0A"
+                                                                TextColor="#FCA5A5"
+                                                                FontSize="11"
+                                                                FontAttributes="Bold"
+                                                                WidthRequest="30"
+                                                                HeightRequest="30"
+                                                                Padding="0"
+                                                                CornerRadius="5" />
+                                                    </HorizontalStackLayout>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </BindableLayout.ItemTemplate>
+                                </VerticalStackLayout>
+                            </VerticalStackLayout>
+                        </Border>
+                                               
                         <!-- VISIBILIDAD DE CAPAS TÁCTICAS -->
                         <Border Padding="10"
                                 BackgroundColor="#111827"
@@ -1368,7 +1462,39 @@
                                         </Button.Triggers>
                                     </Button>
                                 </Grid>
+                                <!-- MI RUTA HISTÓRICA + CENTRAR -->
+                                <Border Padding="10"
+                                BackgroundColor="#111827"
+                                Stroke="#334155"
+                                StrokeShape="RoundRectangle 8">
+                                    <VerticalStackLayout Spacing="8">
+                                        <Grid ColumnDefinitions="*, Auto" ColumnSpacing="8">
+                                            <VerticalStackLayout Grid.Column="0" Spacing="2" VerticalOptions="Center">
+                                                <Label Text="Mostrar mi ruta (Histórico)"
+                                               TextColor="#E2E8F0"
+                                               FontSize="12"
+                                               FontAttributes="Bold" />
+                                                <Label Text="{Binding CopVm.OwnTrailStatusText}"
+                                               TextColor="#94A3B8"
+                                               FontSize="10" />
+                                            </VerticalStackLayout>
+                                            <Switch Grid.Column="1"
+                                            IsToggled="{Binding CopVm.ShowOwnTrail}"
+                                            OnColor="#22D3EE"
+                                            ThumbColor="#F8FAFC"
+                                            VerticalOptions="Center" />
+                                        </Grid>
 
+                                        <Button Text="CENTRAR EN MI POSICIÓN"
+                                        Command="{Binding CopVm.CenterOnOwnPositionCommand}"
+                                        BackgroundColor="#0369A1"
+                                        TextColor="#F8FAFC"
+                                        FontSize="11"
+                                        FontAttributes="Bold"
+                                        HeightRequest="36"
+                                        CornerRadius="6" />
+                                    </VerticalStackLayout>
+                                </Border>
                                 <Label Text="{Binding SelectedGpsSourceDescription}"
                                        TextColor="#CBD5E1"
                                        FontSize="11" />
@@ -1804,6 +1930,9 @@
                                                 BackgroundColor="#0C4A6E"
                                                 StrokeShape="RoundRectangle 4">
                                             <Border.Triggers>
+                                                <DataTrigger TargetType="Border" Binding="{Binding IsOwnUnit}" Value="True">
+                                                    <Setter Property="BackgroundColor" Value="#0369A1" />
+                                                </DataTrigger>
                                                 <DataTrigger TargetType="Border" Binding="{Binding IsManual}" Value="True">
                                                     <Setter Property="BackgroundColor" Value="#78350F" />
                                                 </DataTrigger>

@@ -49,17 +49,18 @@ public sealed record CopTrackItem(
     bool IsRestored,
     bool IsManual,
     bool IsTransmitted,
-    long ReceivedUtcMs)
+    long ReceivedUtcMs,
+    bool IsOwnUnit = false)
 {
     public string DisplayTitle => string.IsNullOrWhiteSpace(CallSign)
-        ? $"TRK-{IdTacticoHex[..Math.Min(6, IdTacticoHex.Length)]}"
-        : CallSign;
+         ? $"TRK-{IdTacticoHex[..Math.Min(6, IdTacticoHex.Length)]}"
+         : CallSign;
 
     public string Subtitle => $"{IdentityName} · {DimBatName} · {ClassName}";
 
-    public string SourceBadge => IsManual
-        ? (IsTransmitted ? "MANUAL · TX" : "MANUAL")
-        : "ITDL";
+    public string SourceBadge => IsOwnUnit
+        ? "PROPIA"
+        : (IsManual ? (IsTransmitted ? "MANUAL · TX" : "MANUAL") : "ITDL");
 }
 
 public sealed record CopPoiItem(
