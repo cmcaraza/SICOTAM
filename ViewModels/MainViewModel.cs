@@ -1,14 +1,13 @@
-﻿using System.Security.Cryptography;
-using CommunityToolkit.Mvvm.ComponentModel;
+﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SICOTAM.Models;
 using SICOTAM.Persistence;
 using SICOTAM.Persistence.Catalogs;
 using SICOTAM.Protocol;
-using SICOTAM.Services;
 using SICOTAM.Protocol.Nmea;
+using SICOTAM.Services;
+using System.Security.Cryptography;
 using System.Text;
-
 
 namespace SICOTAM.ViewModels;
 
@@ -23,6 +22,7 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly IMissionDatabaseService _missionDb;
     private readonly ITacticalCatalogService _catalogService;
     private readonly IHarrisNmeaListener _harrisNmeaListener;
+    private readonly IOwnPositionBftService _bftService;
     private int _itdlInitialized;
 
     public MapViewModel MapVm { get; }
@@ -30,7 +30,6 @@ public sealed partial class MainViewModel : ObservableObject
     public LogViewModel LogVm { get; }
     public CopViewModel CopVm { get; }
     public DrawingViewModel DrawingVm { get; }
-
     public OfflineMapsViewModel OfflineMapsVm { get; }
 
     [ObservableProperty]
@@ -94,6 +93,18 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty]
     private string _planRotationStatus = "Plan vigente operando en RAM.";
 
+    [ObservableProperty]
+    private bool _isBftEnabled;
+
+    [ObservableProperty]
+    private bool _canUseBft = true;
+
+    [ObservableProperty]
+    private string _bftStatusText = "BFT en silencio (solo posición local).";
+
+    [ObservableProperty]
+    private string _bftButtonText = "ACTIVAR BFT (TX POSICIÓN)";
+
     public bool IsNotBusy => !IsBusy;
     public bool IsAnyPanelOpen => ActivePanel != TacticalPanel.None;
     public bool IsChatPanelOpen => ActivePanel == TacticalPanel.Chat;
@@ -113,8 +124,8 @@ public sealed partial class MainViewModel : ObservableObject
     public string SelectedLinkModeDescription => SelectedLinkMode switch
     {
         "RF" => "Solo RF: Multicast UDP sobre Wi-Fi táctico (Harris ANW2C).",
-        "WAN" => "Solo WAN: Unicast cifrado por Tailscale / 4G (se conectará en Bloque 4).",
-        "RF+WAN" => "Híbrido RF + WAN: Doble socket simultáneo (se conectará en Bloque 4).",
+        "WAN" => "Solo WAN: Unicast cifrado por Tailscale / 4G (próxima fase).",
+        "RF+WAN" => "Híbrido RF + WAN: Doble socket simultáneo (próxima fase).",
         _ => string.Empty
     };
 
@@ -123,8 +134,8 @@ public sealed partial class MainViewModel : ObservableObject
 
     public string SelectedGpsSourceDescription => SelectedGpsSource switch
     {
-        "Internal" => "Fuente seleccionada: GPS interno del dispositivo móvil.",
-        "External" => "Fuente seleccionada: GPS externo (Radio Harris / receptor NMEA — Bloque 3).",
+        "Internal" => "Fuente seleccionada: GPS interno GNSS del dispositivo móvil.",
+        "External" => "Fuente seleccionada: GPS externo (Radio Harris NMEA UDP).",
         _ => string.Empty
     };
 
@@ -148,6 +159,7 @@ public sealed partial class MainViewModel : ObservableObject
         LogViewModel logVm,
         CopViewModel copVm,
         DrawingViewModel drawingVm,
+        OfflineMapsViewModel offlineMapsVm,
         IPlanComnsRegistry planRegistry,
         IPlanComnsPickerService pickerService,
         IPlanComnsLoader planLoader,
@@ -157,13 +169,15 @@ public sealed partial class MainViewModel : ObservableObject
         IMissionDatabaseService missionDb,
         ITacticalCatalogService catalogService,
         IItdlBackgroundService backgroundService,
-        IHarrisNmeaListener harrisNmeaListener, OfflineMapsViewModel offlineMapsVm)
+        IHarrisNmeaListener harrisNmeaListener,
+        IOwnPositionBftService bftService)
     {
         MapVm = mapVm ?? throw new ArgumentNullException(nameof(mapVm));
         ChatVm = chatVm ?? throw new ArgumentNullException(nameof(chatVm));
         LogVm = logVm ?? throw new ArgumentNullException(nameof(logVm));
         CopVm = copVm ?? throw new ArgumentNullException(nameof(copVm));
         DrawingVm = drawingVm ?? throw new ArgumentNullException(nameof(drawingVm));
+        OfflineMapsVm = offlineMapsVm ?? throw new ArgumentNullException(nameof(offlineMapsVm));
         _planRegistry = planRegistry ?? throw new ArgumentNullException(nameof(planRegistry));
         _pickerService = pickerService ?? throw new ArgumentNullException(nameof(pickerService));
         _planLoader = planLoader ?? throw new ArgumentNullException(nameof(planLoader));
@@ -172,19 +186,16 @@ public sealed partial class MainViewModel : ObservableObject
         _logService = logService ?? throw new ArgumentNullException(nameof(logService));
         _missionDb = missionDb ?? throw new ArgumentNullException(nameof(missionDb));
         _catalogService = catalogService ?? throw new ArgumentNullException(nameof(catalogService));
-        OfflineMapsVm = offlineMapsVm ?? throw new ArgumentNullException(nameof(offlineMapsVm));
-
+        _harrisNmeaListener = harrisNmeaListener ?? throw new ArgumentNullException(nameof(harrisNmeaListener));
+        _bftService = bftService ?? throw new ArgumentNullException(nameof(bftService));
 
         ArgumentNullException.ThrowIfNull(backgroundService);
         backgroundService.TaskRemoved += OnAndroidTaskRemoved;
         _itdlController.StatusChanged += OnItdlStatusChanged;
         DrawingVm.MapPickModeChanged += OnDrawingMapPickModeChanged;
-        _harrisNmeaListener = harrisNmeaListener ?? throw new ArgumentNullException(nameof(harrisNmeaListener));
         _harrisNmeaListener.PositionDecoded += OnHarrisNmeaPositionDecoded;
         MapVm.PositionReceived += OnLocalPositionReceived;
-
-
-
+        _bftService.StateChanged += SyncBftUiState;
     }
 
     partial void OnActivePanelChanged(TacticalPanel value)
@@ -194,17 +205,15 @@ public sealed partial class MainViewModel : ObservableObject
         {
             DrawingVm.EnsureCatalogsLoaded();
         }
+        if (value == TacticalPanel.Maps)
+        {
+            OfflineMapsVm.RefreshMaps();
+        }
         if (value != TacticalPanel.None)
         {
             CopVm.IsSummaryPanelOpen = false;
             CopVm.IsRadialMenuOpen = false;
         }
-        if (value == TacticalPanel.Maps)
-        {
-            OfflineMapsVm.RefreshMaps();
-        }
-
-
     }
 
     public async Task InitializeItdlAsync()
@@ -227,11 +236,9 @@ public sealed partial class MainViewModel : ObservableObject
                 "PLAN",
                 $"Plan activo | Folio: {_planRegistry.ActiveFolio} | Nodos: {_planRegistry.NodeCount} | KDF: {_planRegistry.ActiveAlgorithm}");
 
-            // 1. Inicializar catálogos doctrinales (catalogs.db)
             await _catalogService.InitializeAsync();
             DrawingVm.EnsureCatalogsLoaded();
 
-            // 2. Abrir base cifrada por Folio (SQLCipher) y restaurar Chat + COP
             byte[]? missionKey = _planRegistry.GetActiveMissionKey();
             if (missionKey is not null)
             {
@@ -243,11 +250,15 @@ public sealed partial class MainViewModel : ObservableObject
                 }
             }
 
-            // 3. Arrancar enlace táctico ITDL
             await _itdlController.StartAsync();
             await _harrisNmeaListener.StartAsync();
+
+            _bftService.SetGpsSource(SelectedGpsSource == "External");
+            _bftService.StartSession();
             await MapVm.StartTrackingAsync();
+
             RefreshMissionSummary();
+            SyncBftUiState();
         }
         catch (Exception ex)
         {
@@ -256,10 +267,7 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void ToggleMenu()
-    {
-        IsMenuExpanded = !IsMenuExpanded;
-    }
+    private void ToggleMenu() => IsMenuExpanded = !IsMenuExpanded;
 
     [RelayCommand]
     private void TogglePanel(string? panelName)
@@ -279,10 +287,7 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void ClosePanel()
-    {
-        ActivePanel = TacticalPanel.None;
-    }
+    private void ClosePanel() => ActivePanel = TacticalPanel.None;
 
     [RelayCommand]
     private void SelectLinkMode(string? mode)
@@ -301,8 +306,22 @@ public sealed partial class MainViewModel : ObservableObject
         if (source is "Internal" or "External")
         {
             SelectedGpsSource = source;
-            await MapVm.SetGpsSourceAsync(useExternalHarris: source == "External");
+            bool isExternal = source == "External";
+            _bftService.SetGpsSource(isExternal);
+            await MapVm.SetGpsSourceAsync(useExternalHarris: isExternal);
             _logService.Log("GPS", $"Fuente seleccionada: {source}");
+            SyncBftUiState();
+        }
+    }
+
+    [RelayCommand]
+    private void ToggleBft()
+    {
+        BftToggleResult result = _bftService.ToggleBft();
+        SyncBftUiState();
+        if (!result.Success)
+        {
+            _ = _navigationService.ShowMessageAsync("BFT — Posición Propia", result.Message);
         }
     }
 
@@ -387,12 +406,14 @@ public sealed partial class MainViewModel : ObservableObject
             }
 
             await _itdlController.StartAsync();
+            _bftService.ResetForPlanRotation();
 
             PlanRotationStatus = $"Rotación exitosa | Folio: {loadResult.FolioSanitizado} ({loadResult.Nodes.Count} nodos)";
             _logService.Log(
                 "PLAN",
                 $"ROTACIÓN EN CALIENTE | Folio: {loadResult.FolioSanitizado} | Nodos: {loadResult.Nodes.Count}");
             RefreshMissionSummary();
+            SyncBftUiState();
         }
         catch (Exception ex)
         {
@@ -425,9 +446,10 @@ public sealed partial class MainViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            _itdlController.Stop();
+            _bftService.StopSession();
             _harrisNmeaListener.Stop();
             MapVm.StopTracking();
+            _itdlController.Stop();
             CopVm.ClearSessionState();
             DrawingVm.ResetSessionState();
             await _missionDb.CloseAsync();
@@ -457,9 +479,10 @@ public sealed partial class MainViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            _itdlController.Stop();
+            _bftService.StopSession();
             _harrisNmeaListener.Stop();
             MapVm.StopTracking();
+            _itdlController.Stop();
             ChatVm.ClearSessionState();
             CopVm.ClearSessionState();
             DrawingVm.ResetSessionState();
@@ -475,66 +498,6 @@ public sealed partial class MainViewModel : ObservableObject
             IsBusy = false;
         }
     }
-
-    private void OnDrawingMapPickModeChanged(bool isPicking)
-    {
-        MainThread.BeginInvokeOnMainThread(() =>
-        {
-            ActivePanel = isPicking ? TacticalPanel.None : TacticalPanel.Drawing;
-        });
-    }
-
-    private void OnAndroidTaskRemoved()
-    {
-        Interlocked.Exchange(ref _itdlInitialized, 0);
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                _itdlController.Stop();
-                _harrisNmeaListener.Stop();
-                MapVm.StopTracking();
-                await _missionDb.CloseAsync().ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"[MainViewModel] Error en cierre por TaskRemoved: {ex.Message}");
-            }
-        });
-    }
-
-    private void OnItdlStatusChanged(string _) => RefreshMissionSummary();
-
-    private void RefreshMissionSummary()
-    {
-        string folio = string.IsNullOrWhiteSpace(_planRegistry.ActiveFolio)
-            ? "--"
-            : _planRegistry.ActiveFolio;
-
-        string identity = !string.IsNullOrWhiteSpace(_itdlController.LocalNameCpa) &&
-                          !string.IsNullOrWhiteSpace(_itdlController.LocalIpHost)
-            ? $"{_itdlController.LocalNameCpa} ({_itdlController.LocalIpHost})"
-            : "Detectando...";
-
-        string linkStatus = _itdlController.IsRunning ? "ITDL ACTIVO" : "EN ESPERA";
-        string planFile = string.IsNullOrWhiteSpace(_planRegistry.ActivePlanFileName)
-            ? "--"
-            : _planRegistry.ActivePlanFileName;
-        int nodeCount = _planRegistry.NodeCount;
-        string summary = $"FOLIO: {folio}  |  ID: {identity}  |  NODOS: {nodeCount}";
-
-        MainThread.BeginInvokeOnMainThread(() =>
-        {
-            HudFolio = folio;
-            HudIdentity = identity;
-            HudLinkStatus = linkStatus;
-            ActivePlanFileName = planFile;
-            RegisteredNodesCount = nodeCount;
-            MissionSummaryText = summary;
-        });
-    }
-
 
     private void OnHarrisNmeaPositionDecoded(TacticalNode node, HarrisNmeaFix fix)
     {
@@ -553,18 +516,22 @@ public sealed partial class MainViewModel : ObservableObject
                 fix.AltitudeMeters,
                 speedMps,
                 fix.CourseDegrees,
-                fix.UtcTimestamp);
+                fix.UtcTimestamp)
+            {
+                Provider = "HARRIS"
+            };
 
             MapVm.ApplyExternalHarrisPosition(gpsPos, node.NameCpa);
             return;
         }
 
-        // Otro radio autorizado en el Plan CSV (ej. FURTIVO) -> pintar como unidad amiga en COP
         CopVm.RegisterHarrisTrack(node, fix);
     }
 
     private void OnLocalPositionReceived(object? sender, GpsPosition position)
     {
+        _bftService.OnPositionFixReceived(position, MapVm.IsUsingExternalGps);
+
         var (lat, lon, altMeters, speedMps, courseDeg, _) = position;
         var (ownId, callSign, role) = ResolveOwnTacticalIdentity();
 
@@ -579,7 +546,13 @@ public sealed partial class MainViewModel : ObservableObject
             courseDeg,
             MapVm.IsUsingExternalGps);
 
-        _ = PersistOwnPointAndRefreshTrailAsync(ownId, callSign, lat, lon, altMeters ?? 0.0, position.AccuracyMeters);
+        _ = PersistOwnPointAndRefreshTrailAsync(
+            ownId,
+            callSign,
+            lat,
+            lon,
+            altMeters ?? 0.0,
+            position.AccuracyMeters);
     }
 
     private async Task PersistOwnPointAndRefreshTrailAsync(
@@ -617,10 +590,86 @@ public sealed partial class MainViewModel : ObservableObject
             }
         }
 
-        // Respaldo determinista por Folio cuando operas sin Wi-Fi táctico en subred del CSV
         string folio = string.IsNullOrWhiteSpace(_planRegistry.ActiveFolio) ? "SIN_FOLIO" : _planRegistry.ActiveFolio;
-        byte[] fallbackId = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"OWN|{folio}"));
+        byte[] fallbackId = SHA256.HashData(Encoding.UTF8.GetBytes($"OWN|{folio}"));
         return (fallbackId, "MI POSICIÓN", "TIERRA");
     }
 
+    private void OnDrawingMapPickModeChanged(bool isPicking)
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            ActivePanel = isPicking ? TacticalPanel.None : TacticalPanel.Drawing;
+        });
+    }
+
+    private void OnAndroidTaskRemoved()
+    {
+        Interlocked.Exchange(ref _itdlInitialized, 0);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                _bftService.StopSession();
+                _harrisNmeaListener.Stop();
+                MapVm.StopTracking();
+                _itdlController.Stop();
+                await _missionDb.CloseAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[MainViewModel] Error en cierre por TaskRemoved: {ex.Message}");
+            }
+        });
+    }
+
+    private void OnItdlStatusChanged(string _) => RefreshMissionSummary();
+
+    private void SyncBftUiState()
+    {
+        bool enabled = _bftService.IsBftEnabled;
+        bool canUse = _bftService.CanUseBft;
+        string summary = _bftService.StatusSummary;
+        string btnText = !canUse
+            ? "BFT BLOQUEADO (GPS EXTERNO HARRIS)"
+            : (enabled ? "DETENER BFT (SILENCIO TX)" : "ACTIVAR BFT (TX POSICIÓN)");
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            IsBftEnabled = enabled;
+            CanUseBft = canUse;
+            BftStatusText = summary;
+            BftButtonText = btnText;
+        });
+    }
+
+    private void RefreshMissionSummary()
+    {
+        string folio = string.IsNullOrWhiteSpace(_planRegistry.ActiveFolio)
+            ? "--"
+            : _planRegistry.ActiveFolio;
+
+        string identity = !string.IsNullOrWhiteSpace(_itdlController.LocalNameCpa) &&
+                          !string.IsNullOrWhiteSpace(_itdlController.LocalIpHost)
+            ? $"{_itdlController.LocalNameCpa} ({_itdlController.LocalIpHost})"
+            : "Detectando...";
+
+        string linkStatus = _itdlController.IsRunning ? "ITDL ACTIVO" : "EN ESPERA";
+        string planFile = string.IsNullOrWhiteSpace(_planRegistry.ActivePlanFileName)
+            ? "--"
+            : _planRegistry.ActivePlanFileName;
+        int nodeCount = _planRegistry.NodeCount;
+        string summary = $"FOLIO: {folio}  |  ID: {identity}  |  NODOS: {nodeCount}";
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            HudFolio = folio;
+            HudIdentity = identity;
+            HudLinkStatus = linkStatus;
+            ActivePlanFileName = planFile;
+            RegisteredNodesCount = nodeCount;
+            MissionSummaryText = summary;
+        });
+    }
 }

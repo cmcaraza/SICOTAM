@@ -1,5 +1,12 @@
 ﻿namespace SICOTAM.Models;
 
+
+public enum OwnPositionVisualState
+{
+    Silent,        // Verde táctico (#22C55E) + contorno negro -> BFT OFF (solo local)
+    Transmitting,  // Azul eléctrico (#0EA5E9) + halo azul -> BFT ON transmitiendo
+    Alert          // Rojo fosforescente (#FF2A4B) + anillo punteado -> Sin fix (>20s), solo RED o sin enlace
+}
 public enum TacticalObjectKind
 {
     Track,
@@ -50,16 +57,22 @@ public sealed record CopTrackItem(
     bool IsManual,
     bool IsTransmitted,
     long ReceivedUtcMs,
-    bool IsOwnUnit = false)
+    bool IsOwnUnit = false,
+    OwnPositionVisualState OwnVisualState = OwnPositionVisualState.Silent)
 {
     public string DisplayTitle => string.IsNullOrWhiteSpace(CallSign)
-         ? $"TRK-{IdTacticoHex[..Math.Min(6, IdTacticoHex.Length)]}"
-         : CallSign;
+        ? $"TRK-{IdTacticoHex[..Math.Min(6, IdTacticoHex.Length)]}"
+        : CallSign;
 
     public string Subtitle => $"{IdentityName} · {DimBatName} · {ClassName}";
 
     public string SourceBadge => IsOwnUnit
-        ? "PROPIA"
+        ? (OwnVisualState switch
+        {
+            OwnPositionVisualState.Transmitting => "PROPIA · BFT",
+            OwnPositionVisualState.Alert => "PROPIA · ALERTA",
+            _ => "PROPIA"
+        })
         : (IsManual ? (IsTransmitted ? "MANUAL · TX" : "MANUAL") : "ITDL");
 }
 

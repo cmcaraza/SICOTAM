@@ -7,8 +7,15 @@ namespace SICOTAM.ViewModels;
 
 public partial class MapViewModel : ObservableObject
 {
+    private static readonly Brush SilentPillBrush = new SolidColorBrush(Color.FromArgb("#22C55E"));
+    private static readonly Brush BftTxPillBrush = new SolidColorBrush(Color.FromArgb("#38BDF8"));
+    private static readonly Brush AlertPillBrush = new SolidColorBrush(Color.FromArgb("#FF2A4B"));
+
     private readonly IGpsService _gpsService;
     private readonly ItdlNetworkOptions _networkOptions;
+    private readonly IOwnPositionBftService _bftService;
+
+    private string _baseCoordinatesText = "GPS: Esperando señal...";
 
     [ObservableProperty]
     private string _coordinatesText = "GPS: Esperando señal...";
@@ -19,13 +26,22 @@ public partial class MapViewModel : ObservableObject
     [ObservableProperty]
     private bool _isUsingExternalGps;
 
+    [ObservableProperty]
+    private Brush _coordinatesPillStroke = SilentPillBrush;
+
     public event EventHandler<GpsPosition>? PositionReceived;
 
-    public MapViewModel(IGpsService gpsService, ItdlNetworkOptions networkOptions)
+    public MapViewModel(
+        IGpsService gpsService,
+        ItdlNetworkOptions networkOptions,
+        IOwnPositionBftService bftService)
     {
         _gpsService = gpsService ?? throw new ArgumentNullException(nameof(gpsService));
         _networkOptions = networkOptions ?? throw new ArgumentNullException(nameof(networkOptions));
+        _bftService = bftService ?? throw new ArgumentNullException(nameof(bftService));
+
         _gpsService.PositionUpdated += OnInternalGpsPositionUpdated;
+        _bftService.StateChanged += OnBftStateChanged;
     }
 
     public async Task SetGpsSourceAsync(bool useExternalHarris)
@@ -35,23 +51,23 @@ public partial class MapViewModel : ObservableObject
         if (useExternalHarris)
         {
             _gpsService.Stop();
-            MainThread.BeginInvokeOnMainThread(() =>
-                CoordinatesText = $"GPS EXT (HARRIS): Esperando NMEA :{_networkOptions.HarrisNmeaPort}...");
+            _baseCoordinatesText = $"GPS EXT (HARRIS): Esperando NMEA :{_networkOptions.HarrisNmeaPort}...";
         }
         else
         {
-            MainThread.BeginInvokeOnMainThread(() =>
-                CoordinatesText = "GPS INT: Buscando señal...");
+            _baseCoordinatesText = "GPS INT: Buscando señal...";
             await _gpsService.StartAsync();
         }
+
+        RefreshCoordinatesPill();
     }
 
     public Task StartTrackingAsync()
     {
         if (IsUsingExternalGps)
         {
-            MainThread.BeginInvokeOnMainThread(() =>
-                CoordinatesText = $"GPS EXT (HARRIS): Esperando NMEA :{_networkOptions.HarrisNmeaPort}...");
+            _baseCoordinatesText = $"GPS EXT (HARRIS): Esperando NMEA :{_networkOptions.HarrisNmeaPort}...";
+            RefreshCoordinatesPill();
             return Task.CompletedTask;
         }
 
@@ -68,13 +84,16 @@ public partial class MapViewModel : ObservableObject
         if (!IsUsingExternalGps)
             return;
 
+        _baseCoordinatesText = $"HARRIS ({radioNameCpa}) · {position.Latitude:F5}, {position.Longitude:F5}";
+
         MainThread.BeginInvokeOnMainThread(() =>
         {
             CurrentPosition = position;
-            CoordinatesText = $"HARRIS ({radioNameCpa}) · {position.Latitude:F5}, {position.Longitude:F5}";
+            RefreshCoordinatesPill();
             PositionReceived?.Invoke(this, position);
         });
     }
+
     private void OnInternalGpsPositionUpdated(object? sender, GpsPosition position)
     {
         if (IsUsingExternalGps)
@@ -85,11 +104,41 @@ public partial class MapViewModel : ObservableObject
             ? $" ±{position.AccuracyMeters.Value:F0}m"
             : string.Empty;
 
+        _baseCoordinatesText = $"{sourceTag}{accLabel} · {position.Latitude:F5}, {position.Longitude:F5}";
+
         MainThread.BeginInvokeOnMainThread(() =>
         {
             CurrentPosition = position;
-            CoordinatesText = $"{sourceTag}{accLabel} · {position.Latitude:F5}, {position.Longitude:F5}";
+            RefreshCoordinatesPill();
             PositionReceived?.Invoke(this, position);
+        });
+    }
+
+    private void OnBftStateChanged() => RefreshCoordinatesPill();
+
+    private void RefreshCoordinatesPill()
+    {
+        OwnPositionVisualState state = _bftService.CurrentVisualState;
+        string? alertText = _bftService.AlertBannerText;
+
+        string display = state switch
+        {
+            OwnPositionVisualState.Alert when !string.IsNullOrWhiteSpace(alertText) => $"⚠ {alertText}",
+            OwnPositionVisualState.Transmitting => $"{_baseCoordinatesText} · BFT TX",
+            _ => _baseCoordinatesText
+        };
+
+        Brush stroke = state switch
+        {
+            OwnPositionVisualState.Transmitting => BftTxPillBrush,
+            OwnPositionVisualState.Alert => AlertPillBrush,
+            _ => SilentPillBrush
+        };
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            CoordinatesText = display;
+            CoordinatesPillStroke = stroke;
         });
     }
 }

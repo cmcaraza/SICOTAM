@@ -10,8 +10,8 @@ using SICOTAM.Persistence;
 using SICOTAM.Persistence.Catalogs;
 using SICOTAM.Persistence.Entities;
 using SICOTAM.Protocol;
-using SICOTAM.Services;
 using SICOTAM.Protocol.Nmea;
+using SICOTAM.Services;
 
 namespace SICOTAM.ViewModels;
 
@@ -22,16 +22,15 @@ public sealed partial class CopViewModel : ObservableObject
     private readonly IMissionDatabaseService _missionDb;
     private readonly ITacticalLogService _logService;
     private readonly IAppNavigationService _navigationService;
+    private readonly IOwnPositionBftService _bftService;
 
     private readonly ConcurrentDictionary<string, CopTrackItem> _tracksById = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CopPoiItem> _poisById = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CopAoiItem> _aoisById = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly object _ownTrailSync = new();
     private readonly List<(double Lon, double Lat)> _ownTrailPoints = [];
     private string? _ownTrackIdHex;
-
-    public event Action<IReadOnlyList<(double Lon, double Lat)>>? OwnTrailChanged;
-
 
     private TacticalObjectKind _radialTargetKind;
     private string _radialTargetIdHex = string.Empty;
@@ -45,18 +44,9 @@ public sealed partial class CopViewModel : ObservableObject
     public event Action? PoisChanged;
     public event Action? AoisChanged;
     public event Action<IReadOnlyList<(double Lon, double Lat)>, bool>? ActiveTrailChanged;
+    public event Action<IReadOnlyList<(double Lon, double Lat)>>? OwnTrailChanged;
     public event Action<double, double>? CenterOnCoordinatesRequested;
     public event Action? MapLabelsVisibilityChanged;
-
-
-    [ObservableProperty]
-    private bool _showOwnTrail = true;
-
-    [ObservableProperty]
-    private string _ownTrailStatusText = "Ruta propia: 0 puntos registrados (cada ≥ 10 m).";
-
-    partial void OnShowOwnTrailChanged(bool value) => PublishOwnTrail();
-
 
     [ObservableProperty]
     private string _copSummaryText = "COP: 0T · 0P · 0A";
@@ -80,7 +70,13 @@ public sealed partial class CopViewModel : ObservableObject
     [ObservableProperty]
     private bool _showMapLabels = true;
 
-    // Estado del Menú Radial tipo ATAK sobre el mapa
+    [ObservableProperty]
+    private bool _showOwnTrail = true;
+
+    [ObservableProperty]
+    private string _ownTrailStatusText = "Ruta propia: 0 puntos registrados (cada ≥ 5 m).";
+
+    // Menú Radial tipo ATAK
     [ObservableProperty]
     private bool _isRadialMenuOpen;
 
@@ -96,15 +92,18 @@ public sealed partial class CopViewModel : ObservableObject
     [ObservableProperty]
     private string _radialMenuTransmitText = "TX ITDL";
 
-    // Aviso visual breve tras transmitir por ITDL
+    [ObservableProperty]
+    private string _selectedObjectActionText = "TX ITDL";
+
+    // Aviso breve de confirmación / error TX
     [ObservableProperty]
     private bool _hasTxFeedback;
 
     [ObservableProperty]
-    private string _txFeedbackMessage = string.Empty;
+    private bool _isTxFeedbackError;
 
     [ObservableProperty]
-    private bool _isTxFeedbackError;
+    private string _txFeedbackMessage = string.Empty;
 
     public bool IsTracksTabSelected => ActiveSummaryTab == CopSummaryTab.Tracks;
     public bool IsPoisTabSelected => ActiveSummaryTab == CopSummaryTab.Pois;
@@ -116,28 +115,190 @@ public sealed partial class CopViewModel : ObservableObject
         ITacticalCatalogService catalogService,
         IMissionDatabaseService missionDb,
         ITacticalLogService logService,
-        IAppNavigationService navigationService)
+        IAppNavigationService navigationService,
+        IOwnPositionBftService bftService)
     {
         _itdlController = itdlController ?? throw new ArgumentNullException(nameof(itdlController));
         _catalogService = catalogService ?? throw new ArgumentNullException(nameof(catalogService));
         _missionDb = missionDb ?? throw new ArgumentNullException(nameof(missionDb));
         _logService = logService ?? throw new ArgumentNullException(nameof(logService));
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
+        _bftService = bftService ?? throw new ArgumentNullException(nameof(bftService));
 
         _itdlController.TrackReceived += OnTrackReceived;
         _itdlController.PoiReceived += OnPoiReceived;
         _itdlController.AoiReceived += OnAoiReceived;
-
+        _bftService.StateChanged += OnBftStateChanged;
     }
 
     public IReadOnlyCollection<CopTrackItem> GetTracksSnapshot() => _tracksById.Values.ToArray();
     public IReadOnlyCollection<CopPoiItem> GetPoisSnapshot() => _poisById.Values.ToArray();
     public IReadOnlyCollection<CopAoiItem> GetAoisSnapshot() => _aoisById.Values.ToArray();
 
-    partial void OnShowMapLabelsChanged(bool value)
+    public IReadOnlyList<(double Lon, double Lat)> GetOwnTrailSnapshot()
     {
-        MapLabelsVisibilityChanged?.Invoke();
+        lock (_ownTrailSync)
+        {
+            return ShowOwnTrail ? _ownTrailPoints.ToArray() : Array.Empty<(double, double)>();
+        }
     }
+
+    partial void OnShowMapLabelsChanged(bool value) => MapLabelsVisibilityChanged?.Invoke();
+    partial void OnShowOwnTrailChanged(bool value) => PublishOwnTrail();
+
+    // ==================== POSICIÓN PROPIA Y BFT ====================
+
+    public void UpdateOwnPosition(
+        byte[] ownIdBytes,
+        string callSign,
+        string? role,
+        double latitude,
+        double longitude,
+        double? altitudeMeters,
+        double? speedMps,
+        double? courseDegrees,
+        bool isExternalHarris)
+    {
+        if (ownIdBytes is not { Length: > 0 })
+            return;
+
+        string idHex = Convert.ToHexString(ownIdBytes);
+        string previousId = _ownTrackIdHex ?? string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(previousId) &&
+            !string.Equals(previousId, idHex, StringComparison.OrdinalIgnoreCase))
+        {
+            _tracksById.TryRemove(previousId, out _);
+        }
+
+        _ownTrackIdHex = idHex;
+
+        float currentCourse = 0f;
+        if (_tracksById.TryGetValue(idHex, out var existing))
+        {
+            currentCourse = existing.Course;
+        }
+
+        if (courseDegrees.HasValue && !double.IsNaN(courseDegrees.Value) &&
+            (speedMps ?? 0.0) >= 1.2)
+        {
+            currentCourse = NormalizeDegrees((float)courseDegrees.Value);
+        }
+
+        OwnPositionVisualState visualState = _bftService.CurrentVisualState;
+        string ownAccent = ResolveOwnAccentHex(visualState);
+        string dimName = ResolveDimensionFromRole(role);
+        float altitudeFt = altitudeMeters.HasValue ? (float)(altitudeMeters.Value * 3.28084) : 0f;
+        float speedKnots = speedMps.HasValue ? (float)(speedMps.Value * 1.94384) : 0f;
+        string sourceDesc = isExternalHarris ? "Posición propia (GPS Externo Harris)" : "Posición propia (GPS Interno)";
+
+        var item = new CopTrackItem(
+            idHex,
+            string.IsNullOrWhiteSpace(callSign) ? "MI POSICIÓN" : callSign.Trim(),
+            "AMIGO",
+            "UNIDADPROPIA",
+            dimName,
+            latitude,
+            longitude,
+            altitudeFt,
+            currentCourse,
+            speedKnots,
+            Mmsi: 0,
+            Mod1: 0,
+            Mod2: 0,
+            Mod3: 0,
+            sourceDesc,
+            ownAccent,
+            IsFriendly: true,
+            IsRestored: false,
+            IsManual: false,
+            IsTransmitted: false,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            IsOwnUnit: true,
+            OwnVisualState: visualState);
+
+        _tracksById[idHex] = item;
+        RefreshUiCollections();
+        TracksChanged?.Invoke();
+
+        if (SelectedObject is { Kind: TacticalObjectKind.Track } sel &&
+            string.Equals(sel.IdTacticoHex, idHex, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowTrackCard(item, keepTrailState: true);
+        }
+    }
+
+    public void UpdateOwnHeading(float headingDegrees)
+    {
+        string? ownId = _ownTrackIdHex;
+        if (string.IsNullOrWhiteSpace(ownId) || !_tracksById.TryGetValue(ownId, out var existing))
+            return;
+
+        float normalized = NormalizeDegrees(headingDegrees);
+        _tracksById[ownId] = existing with { Course = normalized };
+        TracksChanged?.Invoke();
+    }
+
+    public void AppendOwnTrailPoint(double latitude, double longitude)
+    {
+        lock (_ownTrailSync)
+        {
+            if (_ownTrailPoints.Count > 0)
+            {
+                var last = _ownTrailPoints[^1];
+                if (Math.Abs(last.Lat - latitude) < 1e-6 && Math.Abs(last.Lon - longitude) < 1e-6)
+                    return;
+            }
+
+            _ownTrailPoints.Add((longitude, latitude));
+        }
+
+        PublishOwnTrail();
+    }
+
+    [RelayCommand]
+    private void CenterOnOwnPosition()
+    {
+        if (!string.IsNullOrWhiteSpace(_ownTrackIdHex) &&
+            _tracksById.TryGetValue(_ownTrackIdHex, out var own))
+        {
+            CenterOnCoordinatesRequested?.Invoke(own.Latitude, own.Longitude);
+        }
+    }
+
+    private void OnBftStateChanged()
+    {
+        string? ownId = _ownTrackIdHex;
+        if (string.IsNullOrWhiteSpace(ownId) || !_tracksById.TryGetValue(ownId, out var existing))
+            return;
+
+        OwnPositionVisualState visualState = _bftService.CurrentVisualState;
+        string accentHex = ResolveOwnAccentHex(visualState);
+
+        if (existing.OwnVisualState == visualState &&
+            string.Equals(existing.AccentHex, accentHex, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var updated = existing with
+        {
+            OwnVisualState = visualState,
+            AccentHex = accentHex
+        };
+
+        _tracksById[ownId] = updated;
+        RefreshUiCollections();
+        TracksChanged?.Invoke();
+
+        if (SelectedObject is { Kind: TacticalObjectKind.Track } sel &&
+            string.Equals(sel.IdTacticoHex, ownId, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowTrackCard(updated, keepTrailState: true);
+        }
+    }
+
+    // ==================== REGISTRO MANUAL Y HARRIS NMEA ====================
 
     public async Task<bool> RegisterManualTrackAsync(TacticalTrack track)
     {
@@ -287,7 +448,6 @@ public sealed partial class CopViewModel : ObservableObject
         return true;
     }
 
-
     public void RegisterHarrisTrack(TacticalNode node, HarrisNmeaFix fix)
     {
         if (node is null || fix is null || node.IdTactico is not { Length: > 0 })
@@ -370,18 +530,7 @@ public sealed partial class CopViewModel : ObservableObject
         }
     }
 
-    private static string ResolveDimensionFromRole(string? role)
-    {
-        string r = (role ?? string.Empty).Trim().ToUpperInvariant();
-        if (r.Contains("TLATOANI") || r.Contains("HALCON") || r.Contains("HALCÓN") || r.Contains("AIR"))
-            return "AIRE";
-
-        if (r.Contains("MAR") || r.Contains("NAVAL") || r.Contains("BUQUE"))
-            return "MAR";
-
-        return "TIERRA";
-    }
-
+    // ==================== CARGA / LIMPIEZA DE SESIÓN ====================
 
     public async Task LoadFromMissionDbAsync()
     {
@@ -392,7 +541,6 @@ public sealed partial class CopViewModel : ObservableObject
         _aoisById.Clear();
 
         IReadOnlyList<TrackHistoryEntity> savedTracks = await _missionDb.GetLatestTracksAsync().ConfigureAwait(false);
-        
         foreach (var entity in savedTracks)
         {
             if (entity.IsLocal)
@@ -513,6 +661,8 @@ public sealed partial class CopViewModel : ObservableObject
         {
             var lastOwn = ownHistory[^1];
             _ownTrackIdHex = lastOwn.IdTacticoHex;
+            OwnPositionVisualState visualState = _bftService.CurrentVisualState;
+
             _tracksById[lastOwn.IdTacticoHex] = new CopTrackItem(
                 lastOwn.IdTacticoHex,
                 string.IsNullOrWhiteSpace(lastOwn.CallSignTrack) ? "MI POSICIÓN" : lastOwn.CallSignTrack,
@@ -524,21 +674,22 @@ public sealed partial class CopViewModel : ObservableObject
                 lastOwn.AltitudTrack,
                 lastOwn.CursoTrack,
                 lastOwn.VelTrack,
-                Mmsi: 0, Mod1: 0, Mod2: 0, Mod3: 0,
+                Mmsi: 0,
+                Mod1: 0,
+                Mod2: 0,
+                Mod3: 0,
                 "Última posición propia restaurada de misión",
-                "#38BDF8",
+                ResolveOwnAccentHex(visualState),
                 IsFriendly: true,
                 IsRestored: true,
                 IsManual: false,
                 IsTransmitted: false,
                 lastOwn.ReceivedUtcMs,
-                IsOwnUnit: true);
+                IsOwnUnit: true,
+                OwnVisualState: visualState);
         }
 
         PublishOwnTrail();
-
-
-
         RefreshUiCollections();
         TracksChanged?.Invoke();
         PoisChanged?.Invoke();
@@ -558,71 +709,71 @@ public sealed partial class CopViewModel : ObservableObject
         _poisById.Clear();
         _aoisById.Clear();
 
+        lock (_ownTrailSync)
+        {
+            _ownTrailPoints.Clear();
+        }
+        _ownTrackIdHex = null;
+
         MainThread.BeginInvokeOnMainThread(() =>
         {
             Tracks.Clear();
             Pois.Clear();
             Aois.Clear();
             SelectedObject = null;
-            IsRadialMenuOpen = false;
             IsSummaryPanelOpen = false;
+            IsRadialMenuOpen = false;
             IsActiveTrailVisible = false;
             HasTxFeedback = false;
             CopSummaryText = "COP: 0T · 0P · 0A";
         });
 
+        PublishOwnTrail();
         ActiveTrailChanged?.Invoke(Array.Empty<(double, double)>(), true);
         TracksChanged?.Invoke();
         PoisChanged?.Invoke();
         AoisChanged?.Invoke();
-
-
-        lock (_ownTrailSync)
-        {
-            _ownTrailPoints.Clear();
-        }
-        _ownTrackIdHex = null;
-        PublishOwnTrail();
-
     }
 
-    // ==================== MENÚ RADIAL TIPO ATAK ====================
+    // ==================== MENÚ RADIAL TIPO ATAK Y SELECCIÓN ====================
 
-    public void OpenRadialMenuFromMap(TacticalObjectKind kind, string idTacticoHex)
+    public bool OpenRadialMenuFromMap(TacticalObjectKind kind, string idTacticoHex)
     {
         if (string.IsNullOrWhiteSpace(idTacticoHex))
-            return;
+            return false;
 
         string title;
         string subtitle;
         string badge;
-        bool alreadySentOrRemote;
+        string txText;
 
         switch (kind)
         {
-            case TacticalObjectKind.Track when _tracksById.TryGetValue(idTacticoHex, out var track):
-                title = track.DisplayTitle;
-                subtitle = $"{track.IdentityName} · {track.DimBatName}";
-                badge = track.SourceBadge;
-                alreadySentOrRemote = !track.IsManual || track.IsTransmitted;
+            case TacticalObjectKind.Track when _tracksById.TryGetValue(idTacticoHex, out var trackItem):
+                title = trackItem.DisplayTitle;
+                subtitle = trackItem.Subtitle;
+                badge = trackItem.SourceBadge;
+                txText = trackItem.IsOwnUnit
+                    ? (!_bftService.CanUseBft ? "BFT BLOQ" : (_bftService.IsBftEnabled ? "BFT OFF" : "BFT ON"))
+                    : (trackItem.IsTransmitted ? "REENVIAR" : "TX ITDL");
                 break;
 
-            case TacticalObjectKind.Poi when _poisById.TryGetValue(idTacticoHex, out var poi):
-                title = poi.DisplayTitle;
-                subtitle = $"POI · {poi.ClassName}";
-                badge = poi.SourceBadge;
-                alreadySentOrRemote = !poi.IsManual || poi.IsTransmitted;
+            case TacticalObjectKind.Poi when _poisById.TryGetValue(idTacticoHex, out var poiItem):
+                title = poiItem.DisplayTitle;
+                subtitle = $"POI · {poiItem.ClassName}";
+                badge = poiItem.SourceBadge;
+                txText = poiItem.IsTransmitted ? "REENVIAR" : "TX ITDL";
                 break;
 
-            case TacticalObjectKind.Aoi when _aoisById.TryGetValue(idTacticoHex, out var aoi):
-                title = aoi.DisplayTitle;
-                subtitle = $"AOI · {aoi.AreaTypeName}";
-                badge = aoi.SourceBadge;
-                alreadySentOrRemote = !aoi.IsManual || aoi.IsTransmitted;
+            case TacticalObjectKind.Aoi when _aoisById.TryGetValue(idTacticoHex, out var aoiItem):
+                title = aoiItem.DisplayTitle;
+                subtitle = $"AOI · {aoiItem.AreaTypeName}";
+                badge = aoiItem.SourceBadge;
+                txText = aoiItem.IsTransmitted ? "REENVIAR" : "TX ITDL";
                 break;
 
             default:
-                return;
+                return false;
         }
 
         _radialTargetKind = kind;
@@ -631,148 +782,16 @@ public sealed partial class CopViewModel : ObservableObject
         MainThread.BeginInvokeOnMainThread(() =>
         {
             SelectedObject = null;
-            IsActiveTrailVisible = false;
-            ActiveTrailChanged?.Invoke(Array.Empty<(double, double)>(), true);
-
+            IsSummaryPanelOpen = false;
             RadialMenuTitle = title;
             RadialMenuSubtitle = subtitle;
             RadialMenuSourceBadge = badge;
-            RadialMenuTransmitText = alreadySentOrRemote ? "REENVIAR" : "TX ITDL";
+            RadialMenuTransmitText = txText;
             IsRadialMenuOpen = true;
         });
+
+        return true;
     }
-
-    [RelayCommand]
-    private void CloseRadialMenu()
-    {
-        IsRadialMenuOpen = false;
-    }
-
-    [RelayCommand]
-    private void OpenDetailsFromRadial()
-    {
-        IsRadialMenuOpen = false;
-        SelectFeatureFromMap(_radialTargetKind, _radialTargetIdHex);
-    }
-
-    [RelayCommand]
-    private async Task TransmitFromRadialAsync()
-    {
-        TacticalObjectKind kind = _radialTargetKind;
-        string idHex = _radialTargetIdHex;
-        IsRadialMenuOpen = false;
-
-        await TransmitByKindAndIdAsync(kind, idHex);
-    }
-
-    [RelayCommand]
-    private async Task TransmitSelectedObjectAsync()
-    {
-        if (SelectedObject is not { } current)
-            return;
-
-        await TransmitByKindAndIdAsync(current.Kind, current.IdTacticoHex);
-    }
-
-    // ==================== ACCIONES ⋮ EN RESUMEN COP ====================
-
-    [RelayCommand]
-    private async Task OpenTrackActionsAsync(CopTrackItem? track)
-    {
-        if (track is null)
-            return;
-
-        string txOption = (!track.IsManual || track.IsTransmitted)
-            ? "Reenviar por ITDL"
-            : "Enviar por ITDL";
-
-        string? choice = await _navigationService.ShowActionSheetAsync(
-            $"{track.DisplayTitle} [{track.SourceBadge}]",
-            "Cancelar",
-            txOption,
-            "Ver detalles",
-            "Centrar en mapa");
-
-        if (choice == txOption)
-        {
-            await TransmitByKindAndIdAsync(TacticalObjectKind.Track, track.IdTacticoHex);
-        }
-        else if (choice == "Ver detalles")
-        {
-            FocusTrack(track);
-        }
-        else if (choice == "Centrar en mapa")
-        {
-            IsSummaryPanelOpen = false;
-            CenterOnCoordinatesRequested?.Invoke(track.Latitude, track.Longitude);
-        }
-    }
-
-    [RelayCommand]
-    private async Task OpenPoiActionsAsync(CopPoiItem? poi)
-    {
-        if (poi is null)
-            return;
-
-        string txOption = (!poi.IsManual || poi.IsTransmitted)
-            ? "Reenviar por ITDL"
-            : "Enviar por ITDL";
-
-        string? choice = await _navigationService.ShowActionSheetAsync(
-            $"{poi.DisplayTitle} [{poi.SourceBadge}]",
-            "Cancelar",
-            txOption,
-            "Ver detalles",
-            "Centrar en mapa");
-
-        if (choice == txOption)
-        {
-            await TransmitByKindAndIdAsync(TacticalObjectKind.Poi, poi.IdTacticoHex);
-        }
-        else if (choice == "Ver detalles")
-        {
-            FocusPoi(poi);
-        }
-        else if (choice == "Centrar en mapa")
-        {
-            IsSummaryPanelOpen = false;
-            CenterOnCoordinatesRequested?.Invoke(poi.Latitude, poi.Longitude);
-        }
-    }
-
-    [RelayCommand]
-    private async Task OpenAoiActionsAsync(CopAoiItem? aoi)
-    {
-        if (aoi is null)
-            return;
-
-        string txOption = (!aoi.IsManual || aoi.IsTransmitted)
-            ? "Reenviar por ITDL"
-            : "Enviar por ITDL";
-
-        string? choice = await _navigationService.ShowActionSheetAsync(
-            $"{aoi.DisplayTitle} [{aoi.SourceBadge}]",
-            "Cancelar",
-            txOption,
-            "Ver detalles",
-            "Centrar en mapa");
-
-        if (choice == txOption)
-        {
-            await TransmitByKindAndIdAsync(TacticalObjectKind.Aoi, aoi.IdTacticoHex);
-        }
-        else if (choice == "Ver detalles")
-        {
-            FocusAoi(aoi);
-        }
-        else if (choice == "Centrar en mapa")
-        {
-            IsSummaryPanelOpen = false;
-            CenterOnCoordinatesRequested?.Invoke(aoi.CenterLatitude, aoi.CenterLongitude);
-        }
-    }
-
-    // ==================== SELECCIÓN, RESUMEN E HISTORICOS ====================
 
     public void SelectFeatureFromMap(TacticalObjectKind kind, string idTacticoHex)
     {
@@ -796,25 +815,71 @@ public sealed partial class CopViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void ToggleSummaryPanel()
+    private void CloseRadialMenu()
     {
         IsRadialMenuOpen = false;
-        IsSummaryPanelOpen = !IsSummaryPanelOpen;
     }
 
     [RelayCommand]
-    private void CloseSummaryPanel()
+    private void OpenDetailsFromRadial()
     {
-        IsSummaryPanelOpen = false;
+        TacticalObjectKind kind = _radialTargetKind;
+        string idHex = _radialTargetIdHex;
+        IsRadialMenuOpen = false;
+        SelectFeatureFromMap(kind, idHex);
     }
+
+    [RelayCommand]
+    private async Task TransmitFromRadialAsync()
+    {
+        TacticalObjectKind kind = _radialTargetKind;
+        string idHex = _radialTargetIdHex;
+        IsRadialMenuOpen = false;
+
+        if (kind == TacticalObjectKind.Track && IsOwnTrackId(idHex))
+        {
+            BftToggleResult res = _bftService.ToggleBft();
+            ShowTxFeedback(res.Message, isError: !res.Success);
+            return;
+        }
+
+        await TransmitObjectByIdAsync(kind, idHex);
+    }
+
+    [RelayCommand]
+    private async Task TransmitSelectedObjectAsync()
+    {
+        if (SelectedObject is not { } current)
+            return;
+
+        if (current.Kind == TacticalObjectKind.Track && IsOwnTrackId(current.IdTacticoHex))
+        {
+            BftToggleResult res = _bftService.ToggleBft();
+            ShowTxFeedback(res.Message, isError: !res.Success);
+            return;
+        }
+
+        await TransmitObjectByIdAsync(current.Kind, current.IdTacticoHex);
+    }
+
+    // ==================== COMANDOS DEL RESUMEN COP Y BOTÓN ⋮ ====================
+
+    [RelayCommand]
+    private void ToggleSummaryPanel()
+    {
+        IsSummaryPanelOpen = !IsSummaryPanelOpen;
+        if (IsSummaryPanelOpen)
+            IsRadialMenuOpen = false;
+    }
+
+    [RelayCommand]
+    private void CloseSummaryPanel() => IsSummaryPanelOpen = false;
 
     [RelayCommand]
     private void SelectSummaryTab(string? tabName)
     {
         if (Enum.TryParse<CopSummaryTab>(tabName, ignoreCase: true, out var target))
-        {
             ActiveSummaryTab = target;
-        }
     }
 
     [RelayCommand]
@@ -823,8 +888,8 @@ public sealed partial class CopViewModel : ObservableObject
         if (track is null)
             return;
 
-        IsRadialMenuOpen = false;
         IsSummaryPanelOpen = false;
+        IsRadialMenuOpen = false;
         ShowTrackCard(track);
         CenterOnCoordinatesRequested?.Invoke(track.Latitude, track.Longitude);
     }
@@ -835,8 +900,8 @@ public sealed partial class CopViewModel : ObservableObject
         if (poi is null)
             return;
 
-        IsRadialMenuOpen = false;
         IsSummaryPanelOpen = false;
+        IsRadialMenuOpen = false;
         ShowPoiCard(poi);
         CenterOnCoordinatesRequested?.Invoke(poi.Latitude, poi.Longitude);
     }
@@ -847,10 +912,131 @@ public sealed partial class CopViewModel : ObservableObject
         if (aoi is null)
             return;
 
-        IsRadialMenuOpen = false;
         IsSummaryPanelOpen = false;
+        IsRadialMenuOpen = false;
         ShowAoiCard(aoi);
         CenterOnCoordinatesRequested?.Invoke(aoi.CenterLatitude, aoi.CenterLongitude);
+    }
+
+    [RelayCommand]
+    private async Task OpenTrackActionsAsync(CopTrackItem? track)
+    {
+        if (track is null)
+            return;
+
+        if (track.IsOwnUnit)
+        {
+            string bftOpt = !_bftService.CanUseBft
+                ? "BFT bloqueado (GPS Externo Harris)"
+                : (_bftService.IsBftEnabled ? "Detener BFT (Silencio TX)" : "Activar BFT (TX Posición)");
+
+            string? choice = await _navigationService.ShowActionSheetAsync(
+                track.DisplayTitle,
+                "Cancelar",
+                bftOpt,
+                "Ver detalles",
+                "Centrar en mapa");
+
+            if (choice == bftOpt)
+            {
+                BftToggleResult res = _bftService.ToggleBft();
+                ShowTxFeedback(res.Message, isError: !res.Success);
+            }
+            else if (choice == "Ver detalles")
+            {
+                IsSummaryPanelOpen = false;
+                ShowTrackCard(track);
+            }
+            else if (choice == "Centrar en mapa")
+            {
+                IsSummaryPanelOpen = false;
+                CenterOnCoordinatesRequested?.Invoke(track.Latitude, track.Longitude);
+            }
+            return;
+        }
+
+        string txOpt = track.IsTransmitted ? "Reenviar por ITDL" : "Enviar por ITDL";
+        string? action = await _navigationService.ShowActionSheetAsync(
+            track.DisplayTitle,
+            "Cancelar",
+            txOpt,
+            "Ver detalles",
+            "Centrar en mapa");
+
+        if (action == txOpt)
+        {
+            await TransmitObjectByIdAsync(TacticalObjectKind.Track, track.IdTacticoHex);
+        }
+        else if (action == "Ver detalles")
+        {
+            IsSummaryPanelOpen = false;
+            ShowTrackCard(track);
+        }
+        else if (action == "Centrar en mapa")
+        {
+            IsSummaryPanelOpen = false;
+            CenterOnCoordinatesRequested?.Invoke(track.Latitude, track.Longitude);
+        }
+    }
+
+    [RelayCommand]
+    private async Task OpenPoiActionsAsync(CopPoiItem? poi)
+    {
+        if (poi is null)
+            return;
+
+        string txOpt = poi.IsTransmitted ? "Reenviar por ITDL" : "Enviar por ITDL";
+        string? action = await _navigationService.ShowActionSheetAsync(
+            poi.DisplayTitle,
+            "Cancelar",
+            txOpt,
+            "Ver detalles",
+            "Centrar en mapa");
+
+        if (action == txOpt)
+        {
+            await TransmitObjectByIdAsync(TacticalObjectKind.Poi, poi.IdTacticoHex);
+        }
+        else if (action == "Ver detalles")
+        {
+            IsSummaryPanelOpen = false;
+            ShowPoiCard(poi);
+        }
+        else if (action == "Centrar en mapa")
+        {
+            IsSummaryPanelOpen = false;
+            CenterOnCoordinatesRequested?.Invoke(poi.Latitude, poi.Longitude);
+        }
+    }
+
+    [RelayCommand]
+    private async Task OpenAoiActionsAsync(CopAoiItem? aoi)
+    {
+        if (aoi is null)
+            return;
+
+        string txOpt = aoi.IsTransmitted ? "Reenviar por ITDL" : "Enviar por ITDL";
+        string? action = await _navigationService.ShowActionSheetAsync(
+            aoi.DisplayTitle,
+            "Cancelar",
+            txOpt,
+            "Ver detalles",
+            "Centrar en mapa");
+
+        if (action == txOpt)
+        {
+            await TransmitObjectByIdAsync(TacticalObjectKind.Aoi, aoi.IdTacticoHex);
+        }
+        else if (action == "Ver detalles")
+        {
+            IsSummaryPanelOpen = false;
+            ShowAoiCard(aoi);
+        }
+        else if (action == "Centrar en mapa")
+        {
+            IsSummaryPanelOpen = false;
+            CenterOnCoordinatesRequested?.Invoke(aoi.CenterLatitude, aoi.CenterLongitude);
+        }
     }
 
     [RelayCommand]
@@ -867,8 +1053,7 @@ public sealed partial class CopViewModel : ObservableObject
         if (SelectedObject is not { Kind: TacticalObjectKind.Track } current)
             return;
 
-        if (!string.IsNullOrWhiteSpace(_ownTrackIdHex) &&
-            string.Equals(current.IdTacticoHex, _ownTrackIdHex, StringComparison.OrdinalIgnoreCase))
+        if (IsOwnTrackId(current.IdTacticoHex))
         {
             MainThread.BeginInvokeOnMainThread(() =>
             {
@@ -877,7 +1062,6 @@ public sealed partial class CopViewModel : ObservableObject
             });
             return;
         }
-
 
         if (IsActiveTrailVisible)
         {
@@ -899,14 +1083,14 @@ public sealed partial class CopViewModel : ObservableObject
         ActiveTrailChanged?.Invoke(coords, isFriendly);
     }
 
-    // ==================== MOTOR DE TRANSMISIÓN TX ITDL ====================
+    // ==================== TRANSMISIÓN ITDL DE OBJETOS ====================
 
-    private async Task TransmitByKindAndIdAsync(TacticalObjectKind kind, string idHex)
+    private async Task TransmitObjectByIdAsync(TacticalObjectKind kind, string idHex)
     {
         if (string.IsNullOrWhiteSpace(idHex))
             return;
 
-        byte[] itdlSourceHash = _catalogService.GetItdlSourceHash();
+        byte[] itdlSource = _catalogService.GetItdlSourceHash();
 
         switch (kind)
         {
@@ -915,15 +1099,18 @@ public sealed partial class CopViewModel : ObservableObject
                     TrackHistoryEntity? entity = await _missionDb.GetLatestTrackByIdAsync(idHex).ConfigureAwait(false);
                     if (entity is null)
                     {
-                        ShowTxFeedback("No se encontró la traza en BD cifrada.", isError: true);
+                        ShowTxFeedback("✕ Traza no encontrada en base local.", isError: true);
                         return;
                     }
 
-                    var protoTrack = new TacticalTrack
+                    string cs = entity.CallSignTrack ?? string.Empty;
+                    string desc = entity.DescTrack ?? string.Empty;
+
+                    var proto = new TacticalTrack
                     {
                         IdTactico = ByteString.CopyFrom(entity.IdTactico),
                         Mmsi = entity.Mmsi,
-                        TgtRepDesc = ByteString.CopyFrom(itdlSourceHash),
+                        TgtRepDesc = ByteString.CopyFrom(itdlSource),
                         CatEuroCtl = entity.CatEuroCtl,
                         ClassTrack = ByteString.CopyFrom(entity.ClassTrack),
                         IdentityTrack = ByteString.CopyFrom(entity.IdentityTrack),
@@ -936,34 +1123,29 @@ public sealed partial class CopViewModel : ObservableObject
                         AltitudTrack = entity.AltitudTrack,
                         CursoTrack = entity.CursoTrack,
                         VelTrack = entity.VelTrack,
-                        CallSignTrack = Truncate(entity.CallSignTrack, 150),
-                        DescTrack = Truncate(entity.DescTrack, 250)
+                        CallSignTrack = cs.Length > 150 ? cs[..150] : cs,
+                        DescTrack = desc.Length > 250 ? desc[..250] : desc
                     };
 
-                    bool sent = await _itdlController.SendTrackAsync(protoTrack).ConfigureAwait(false);
+                    bool sent = await _itdlController.SendTrackAsync(proto).ConfigureAwait(false);
                     if (!sent)
                     {
-                        ShowTxFeedback("Traza no enviada: enlace ITDL inactivo o sin Wi-Fi.", isError: true);
+                        ShowTxFeedback("✕ No enviado: verifica enlace Wi-Fi táctico.", isError: true);
                         return;
                     }
 
+                    await _missionDb.MarkTrackTransmittedAsync(idHex).ConfigureAwait(false);
                     if (_tracksById.TryGetValue(idHex, out var existing))
                     {
-                        if (existing.IsManual)
-                        {
-                            await _missionDb.MarkTrackTransmittedAsync(idHex).ConfigureAwait(false);
-                            existing = existing with { IsTransmitted = true };
-                            _tracksById[idHex] = existing;
-                            RefreshUiCollections();
-                        }
-
+                        var updated = existing with { IsTransmitted = true };
+                        _tracksById[idHex] = updated;
+                        RefreshUiCollections();
                         if (SelectedObject is { Kind: TacticalObjectKind.Track } sel &&
                             string.Equals(sel.IdTacticoHex, idHex, StringComparison.OrdinalIgnoreCase))
                         {
-                            ShowTrackCard(existing, keepTrailState: true);
+                            ShowTrackCard(updated, keepTrailState: true);
                         }
-
-                        ShowTxFeedback($"✓ Traza '{existing.DisplayTitle}' transmitida por ITDL.", isError: false);
+                        ShowTxFeedback($"✓ Traza '{updated.DisplayTitle}' transmitida por ITDL.", isError: false);
                     }
                     break;
                 }
@@ -973,46 +1155,44 @@ public sealed partial class CopViewModel : ObservableObject
                     PoiEntity? entity = await _missionDb.GetPoiByIdAsync(idHex).ConfigureAwait(false);
                     if (entity is null)
                     {
-                        ShowTxFeedback("No se encontró el POI en BD cifrada.", isError: true);
+                        ShowTxFeedback("✕ POI no encontrado en base local.", isError: true);
                         return;
                     }
 
-                    var protoPoi = new PointOfInterest
+                    string name = entity.PoiName ?? string.Empty;
+                    string desc = entity.PoiDescription ?? string.Empty;
+
+                    var proto = new PointOfInterest
                     {
                         IdTactico = ByteString.CopyFrom(entity.IdTactico),
-                        PoiName = Truncate(entity.PoiName, 50),
+                        PoiName = name.Length > 50 ? name[..50] : name,
                         PoiLatitude = entity.PoiLatitude,
                         PoiLongitude = entity.PoiLongitude,
                         PoiAltitude = entity.PoiAltitude,
-                        PoiSource = ByteString.CopyFrom(itdlSourceHash),
+                        PoiSource = ByteString.CopyFrom(itdlSource),
                         PoiClass = ByteString.CopyFrom(entity.PoiClass),
-                        PoiDescription = Truncate(entity.PoiDescription, 250)
+                        PoiDescription = desc.Length > 250 ? desc[..250] : desc
                     };
 
-                    bool sent = await _itdlController.SendPoiAsync(protoPoi).ConfigureAwait(false);
+                    bool sent = await _itdlController.SendPoiAsync(proto).ConfigureAwait(false);
                     if (!sent)
                     {
-                        ShowTxFeedback("POI no enviado: enlace ITDL inactivo o sin Wi-Fi.", isError: true);
+                        ShowTxFeedback("✕ No enviado: verifica enlace Wi-Fi táctico.", isError: true);
                         return;
                     }
 
+                    await _missionDb.MarkPoiTransmittedAsync(idHex).ConfigureAwait(false);
                     if (_poisById.TryGetValue(idHex, out var existing))
                     {
-                        if (existing.IsManual)
-                        {
-                            await _missionDb.MarkPoiTransmittedAsync(idHex).ConfigureAwait(false);
-                            existing = existing with { IsTransmitted = true };
-                            _poisById[idHex] = existing;
-                            RefreshUiCollections();
-                        }
-
+                        var updated = existing with { IsTransmitted = true };
+                        _poisById[idHex] = updated;
+                        RefreshUiCollections();
                         if (SelectedObject is { Kind: TacticalObjectKind.Poi } sel &&
                             string.Equals(sel.IdTacticoHex, idHex, StringComparison.OrdinalIgnoreCase))
                         {
-                            ShowPoiCard(existing);
+                            ShowPoiCard(updated);
                         }
-
-                        ShowTxFeedback($"✓ POI '{existing.DisplayTitle}' transmitido por ITDL.", isError: false);
+                        ShowTxFeedback($"✓ POI '{updated.DisplayTitle}' transmitido por ITDL.", isError: false);
                     }
                     break;
                 }
@@ -1022,11 +1202,13 @@ public sealed partial class CopViewModel : ObservableObject
                     AoiEntity? entity = await _missionDb.GetAoiByIdAsync(idHex).ConfigureAwait(false);
                     if (entity is null)
                     {
-                        ShowTxFeedback("No se encontró la AOI en BD cifrada.", isError: true);
+                        ShowTxFeedback("✕ AOI no encontrada en base local.", isError: true);
                         return;
                     }
 
-                    var protoAoi = new AreaOfInterest
+                    string desc = entity.AoiDescription ?? string.Empty;
+
+                    var proto = new AreaOfInterest
                     {
                         IdTactico = ByteString.CopyFrom(entity.IdTactico),
                         AoiPoints = entity.AoiPoints,
@@ -1034,79 +1216,38 @@ public sealed partial class CopViewModel : ObservableObject
                         AoiMaxAlt = entity.AoiMaxAlt,
                         AoiCoordPoligon = ByteString.CopyFrom(entity.AoiCoordPoligon),
                         Radius = entity.Radius,
-                        AoiSource = ByteString.CopyFrom(itdlSourceHash),
+                        AoiSource = ByteString.CopyFrom(itdlSource),
                         AoiClass = ByteString.CopyFrom(entity.AoiClass),
-                        AoiDescription = Truncate(entity.AoiDescription, 250),
+                        AoiDescription = desc.Length > 250 ? desc[..250] : desc,
                         AoiAreaType = ByteString.CopyFrom(entity.AoiAreaType)
                     };
 
-                    bool sent = await _itdlController.SendAoiAsync(protoAoi).ConfigureAwait(false);
+                    bool sent = await _itdlController.SendAoiAsync(proto).ConfigureAwait(false);
                     if (!sent)
                     {
-                        ShowTxFeedback("AOI no enviada: enlace ITDL inactivo o sin Wi-Fi.", isError: true);
+                        ShowTxFeedback("✕ No enviado: verifica enlace Wi-Fi táctico.", isError: true);
                         return;
                     }
 
+                    await _missionDb.MarkAoiTransmittedAsync(idHex).ConfigureAwait(false);
                     if (_aoisById.TryGetValue(idHex, out var existing))
                     {
-                        if (existing.IsManual)
-                        {
-                            await _missionDb.MarkAoiTransmittedAsync(idHex).ConfigureAwait(false);
-                            existing = existing with { IsTransmitted = true };
-                            _aoisById[idHex] = existing;
-                            RefreshUiCollections();
-                        }
-
+                        var updated = existing with { IsTransmitted = true };
+                        _aoisById[idHex] = updated;
+                        RefreshUiCollections();
                         if (SelectedObject is { Kind: TacticalObjectKind.Aoi } sel &&
                             string.Equals(sel.IdTacticoHex, idHex, StringComparison.OrdinalIgnoreCase))
                         {
-                            ShowAoiCard(existing);
+                            ShowAoiCard(updated);
                         }
-
-                        ShowTxFeedback($"✓ AOI '{existing.DisplayTitle}' transmitida por ITDL.", isError: false);
+                        ShowTxFeedback($"✓ AOI '{updated.DisplayTitle}' transmitida por ITDL.", isError: false);
                     }
                     break;
                 }
         }
     }
 
-    private void ShowTxFeedback(string message, bool isError)
-    {
-        _feedbackCts?.Cancel();
-        _feedbackCts?.Dispose();
-        var cts = new CancellationTokenSource();
-        _feedbackCts = cts;
-
-        MainThread.BeginInvokeOnMainThread(() =>
-        {
-            TxFeedbackMessage = message;
-            IsTxFeedbackError = isError;
-            HasTxFeedback = true;
-        });
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(3200, cts.Token).ConfigureAwait(false);
-                MainThread.BeginInvokeOnMainThread(() => HasTxFeedback = false);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-        });
-    }
-
-    private static string Truncate(string? value, int maxLen)
-    {
-        if (string.IsNullOrEmpty(value))
-            return string.Empty;
-
-        string trimmed = value.Trim();
-        return trimmed.Length <= maxLen ? trimmed : trimmed[..maxLen];
-    }
-
-    // ==================== RECEPCIÓN RX ITDL ====================
+    // ==================== RECEPCIÓN ITDL ====================
 
     private void OnTrackReceived(TacticalTrack track, string senderIp)
     {
@@ -1123,6 +1264,9 @@ public sealed partial class CopViewModel : ObservableObject
         track.TgtRepDesc = ByteString.CopyFrom(_catalogService.GetItdlSourceHash());
 
         string idHex = Convert.ToHexString(track.IdTactico.Span);
+        if (IsOwnTrackId(idHex))
+            return;
+
         var (_, accentHex, isFriendly) = TacticalSymbologyFactory.ResolveTrackColors(
             resolved.Identity.Descripcion,
             resolved.TrackClass.Descripcion);
@@ -1247,6 +1391,8 @@ public sealed partial class CopViewModel : ObservableObject
         AoisChanged?.Invoke();
     }
 
+    // ==================== FICHAS TÁCTICAS Y AUXILIARES ====================
+
     private void ShowTrackCard(CopTrackItem track, bool keepTrailState = false)
     {
         var extraParts = new List<string>
@@ -1278,11 +1424,18 @@ public sealed partial class CopViewModel : ObservableObject
 
         MainThread.BeginInvokeOnMainThread(() =>
         {
-            if (!keepTrailState)
+            if (track.IsOwnUnit)
+            {
+                IsActiveTrailVisible = ShowOwnTrail;
+            }
+            else if (!keepTrailState)
             {
                 IsActiveTrailVisible = false;
                 ActiveTrailChanged?.Invoke(Array.Empty<(double, double)>(), track.IsFriendly);
             }
+            SelectedObjectActionText = track.IsOwnUnit
+                ? (!_bftService.CanUseBft ? "BFT BLOQ" : (_bftService.IsBftEnabled ? "BFT OFF" : "BFT ON"))
+                : (track.IsTransmitted ? "REENVIAR" : "TX ITDL");
 
             SelectedObject = card;
         });
@@ -1308,6 +1461,7 @@ public sealed partial class CopViewModel : ObservableObject
         {
             IsActiveTrailVisible = false;
             ActiveTrailChanged?.Invoke(Array.Empty<(double, double)>(), true);
+            SelectedObjectActionText = poi.IsTransmitted ? "REENVIAR" : "TX ITDL";
             SelectedObject = card;
         });
     }
@@ -1346,8 +1500,58 @@ public sealed partial class CopViewModel : ObservableObject
         {
             IsActiveTrailVisible = false;
             ActiveTrailChanged?.Invoke(Array.Empty<(double, double)>(), true);
+            SelectedObjectActionText = aoi.IsTransmitted ? "REENVIAR" : "TX ITDL";
             SelectedObject = card;
         });
+    }
+
+    private void ShowTxFeedback(string message, bool isError)
+    {
+        try { _feedbackCts?.Cancel(); } catch { }
+        try { _feedbackCts?.Dispose(); } catch { }
+
+        var cts = new CancellationTokenSource();
+        _feedbackCts = cts;
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            TxFeedbackMessage = message;
+            IsTxFeedbackError = isError;
+            HasTxFeedback = true;
+        });
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(3200, cts.Token).ConfigureAwait(false);
+                MainThread.BeginInvokeOnMainThread(() => HasTxFeedback = false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+    }
+
+    private void PublishOwnTrail()
+    {
+        (double Lon, double Lat)[] snapshot;
+        int totalRecorded;
+        lock (_ownTrailSync)
+        {
+            totalRecorded = _ownTrailPoints.Count;
+            snapshot = ShowOwnTrail ? _ownTrailPoints.ToArray() : Array.Empty<(double, double)>();
+        }
+
+        string status = totalRecorded switch
+        {
+            0 => "Ruta propia: 0 puntos registrados (cada ≥ 5 m).",
+            1 => "Ruta propia: 1 punto inicial registrado (camina ≥ 5 m para trazar línea).",
+            _ => $"Ruta propia: {totalRecorded} puntos registrados (cada ≥ 5 m)."
+        };
+
+        MainThread.BeginInvokeOnMainThread(() => OwnTrailStatusText = status);
+        OwnTrailChanged?.Invoke(snapshot);
     }
 
     private void RefreshUiCollections()
@@ -1384,151 +1588,10 @@ public sealed partial class CopViewModel : ObservableObject
         });
     }
 
-    public IReadOnlyList<(double Lon, double Lat)> GetOwnTrailSnapshot()
-    {
-        lock (_ownTrailSync)
-        {
-            return ShowOwnTrail ? _ownTrailPoints.ToArray() : Array.Empty<(double, double)>();
-        }
-    }
-
-    public void UpdateOwnPosition(
-        byte[] ownIdBytes,
-        string callSign,
-        string? role,
-        double latitude,
-        double longitude,
-        double? altitudeMeters,
-        double? speedMps,
-        double? courseDegrees,
-        bool isExternalHarris)
-    {
-        if (ownIdBytes is not { Length: > 0 })
-            return;
-
-        string idHex = Convert.ToHexString(ownIdBytes);
-        string previousId = _ownTrackIdHex ?? string.Empty;
-
-        // Si antes teníamos ID de respaldo y ahora llegó el del Plan CSV, sustituir sin duplicar
-        if (!string.IsNullOrWhiteSpace(previousId) &&
-            !string.Equals(previousId, idHex, StringComparison.OrdinalIgnoreCase))
-        {
-            _tracksById.TryRemove(previousId, out _);
-        }
-
-        _ownTrackIdHex = idHex;
-
-        float currentCourse = 0f;
-        if (_tracksById.TryGetValue(idHex, out var existing))
-        {
-            currentCourse = existing.Course;
-        }
-
-        // En movimiento (>= 1.2 m/s) manda el rumbo real del GPS/Harris; detenido conserva la brújula
-        if (courseDegrees.HasValue && !double.IsNaN(courseDegrees.Value) &&
-            (speedMps ?? 0.0) >= 1.2)
-        {
-            currentCourse = NormalizeDegrees((float)courseDegrees.Value);
-        }
-
-        string dimName = ResolveDimensionFromRole(role);
-        float altitudeFt = altitudeMeters.HasValue ? (float)(altitudeMeters.Value * 3.28084) : 0f;
-        float speedKnots = speedMps.HasValue ? (float)(speedMps.Value * 1.94384) : 0f;
-        string sourceDesc = isExternalHarris ? "Posición propia (GPS Externo Harris)" : "Posición propia (GPS Interno)";
-
-        var item = new CopTrackItem(
-            idHex,
-            string.IsNullOrWhiteSpace(callSign) ? "MI POSICIÓN" : callSign.Trim(),
-            "AMIGO",
-            "UNIDADPROPIA",
-            dimName,
-            latitude,
-            longitude,
-            altitudeFt,
-            currentCourse,
-            speedKnots,
-            Mmsi: 0,
-            Mod1: 0,
-            Mod2: 0,
-            Mod3: 0,
-            sourceDesc,
-            "#38BDF8",
-            IsFriendly: true,
-            IsRestored: false,
-            IsManual: false,
-            IsTransmitted: false,
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            IsOwnUnit: true);
-
-        _tracksById[idHex] = item;
-        RefreshUiCollections();
-        TracksChanged?.Invoke();
-
-        if (SelectedObject is { Kind: TacticalObjectKind.Track } sel &&
-            string.Equals(sel.IdTacticoHex, idHex, StringComparison.OrdinalIgnoreCase))
-        {
-            ShowTrackCard(item, keepTrailState: true);
-        }
-    }
-
-    public void UpdateOwnHeading(float headingDegrees)
-    {
-        string? ownId = _ownTrackIdHex;
-        if (string.IsNullOrWhiteSpace(ownId) || !_tracksById.TryGetValue(ownId, out var existing))
-            return;
-
-        float normalized = NormalizeDegrees(headingDegrees);
-        _tracksById[ownId] = existing with { Course = normalized };
-        TracksChanged?.Invoke();
-    }
-
-    public void AppendOwnTrailPoint(double latitude, double longitude)
-    {
-        lock (_ownTrailSync)
-        {
-            if (_ownTrailPoints.Count > 0)
-            {
-                var last = _ownTrailPoints[^1];
-                if (Math.Abs(last.Lat - latitude) < 1e-6 && Math.Abs(last.Lon - longitude) < 1e-6)
-                    return;
-            }
-
-            _ownTrailPoints.Add((longitude, latitude));
-        }
-
-        PublishOwnTrail();
-    }
-
-    [RelayCommand]
-    private void CenterOnOwnPosition()
-    {
-        if (!string.IsNullOrWhiteSpace(_ownTrackIdHex) &&
-            _tracksById.TryGetValue(_ownTrackIdHex, out var own))
-        {
-            CenterOnCoordinatesRequested?.Invoke(own.Latitude, own.Longitude);
-        }
-    }
-
-    private void PublishOwnTrail()
-    {
-        (double Lon, double Lat)[] snapshot;
-        int totalRecorded;
-        lock (_ownTrailSync)
-        {
-            totalRecorded = _ownTrailPoints.Count;
-            snapshot = ShowOwnTrail ? _ownTrailPoints.ToArray() : Array.Empty<(double, double)>();
-        }
-
-        string status = totalRecorded switch
-        {
-            0 => "Ruta propia: 0 puntos registrados (cada ≥ 10 m).",
-            1 => "Ruta propia: 1 punto inicial registrado (camina ≥ 10 m para trazar línea).",
-            _ => $"Ruta propia: {totalRecorded} puntos registrados (cada ≥ 10 m)."
-        };
-
-        MainThread.BeginInvokeOnMainThread(() => OwnTrailStatusText = status);
-        OwnTrailChanged?.Invoke(snapshot);
-    }
+    private bool IsOwnTrackId(string? idHex) =>
+        !string.IsNullOrWhiteSpace(_ownTrackIdHex) &&
+        !string.IsNullOrWhiteSpace(idHex) &&
+        string.Equals(idHex, _ownTrackIdHex, StringComparison.OrdinalIgnoreCase);
 
     private static float NormalizeDegrees(float deg)
     {
@@ -1536,4 +1599,22 @@ public sealed partial class CopViewModel : ObservableObject
         return mod < 0f ? mod + 360f : mod;
     }
 
+    private static string ResolveOwnAccentHex(OwnPositionVisualState state) => state switch
+    {
+        OwnPositionVisualState.Transmitting => "#0EA5E9",
+        OwnPositionVisualState.Alert => "#FF2A4B",
+        _ => "#22C55E"
+    };
+
+    private static string ResolveDimensionFromRole(string? role)
+    {
+        string r = (role ?? string.Empty).Trim().ToUpperInvariant();
+        if (r.Contains("TLATOANI") || r.Contains("HALCON") || r.Contains("HALCÓN") || r.Contains("AIR"))
+            return "AIRE";
+
+        if (r.Contains("MAR") || r.Contains("NAVAL") || r.Contains("BUQUE"))
+            return "MAR";
+
+        return "TIERRA";
+    }
 }
