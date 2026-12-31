@@ -163,7 +163,7 @@
                 Margin="8,0,0,12"
                 Padding="10,5"
                 BackgroundColor="#CC0B1220"
-                Stroke="#22C55E"
+                Stroke="{Binding MapVm.CoordinatesPillStroke}"
                 StrokeThickness="1"
                 StrokeShape="RoundRectangle 6"
                 InputTransparent="True">
@@ -1462,6 +1462,46 @@
                                         </Button.Triggers>
                                     </Button>
                                 </Grid>
+                                <!-- BFT: TRANSMISIÓN DE POSICIÓN PROPIA POR ITDL -->
+                                <Border Padding="10"
+                                BackgroundColor="#111827"
+                                Stroke="#334155"
+                                StrokeShape="RoundRectangle 8">
+                                    <VerticalStackLayout Spacing="8">
+                                        <Label Text="BFT — REPORTE DE POSICIÓN PROPIA (ITDL)"
+                                       TextColor="#38BDF8"
+                                       FontSize="11"
+                                       FontAttributes="Bold" />
+
+                                        <Label Text="{Binding BftStatusText}"
+                                       TextColor="#CBD5E1"
+                                       FontSize="11" />
+
+                                        <Button Text="{Binding BftButtonText}"
+                                        Command="{Binding ToggleBftCommand}"
+                                        IsEnabled="{Binding CanUseBft}"
+                                        BackgroundColor="#166534"
+                                        TextColor="#F8FAFC"
+                                        FontSize="11"
+                                        FontAttributes="Bold"
+                                        HeightRequest="38"
+                                        CornerRadius="6">
+                                            <Button.Triggers>
+                                                <DataTrigger TargetType="Button" Binding="{Binding IsBftEnabled}" Value="True">
+                                                    <Setter Property="BackgroundColor" Value="#0284C7" />
+                                                </DataTrigger>
+                                                <DataTrigger TargetType="Button" Binding="{Binding CanUseBft}" Value="False">
+                                                    <Setter Property="BackgroundColor" Value="#334155" />
+                                                    <Setter Property="TextColor" Value="#94A3B8" />
+                                                </DataTrigger>
+                                            </Button.Triggers>
+                                        </Button>
+
+                                        <Label Text="Verde = Silencio · Azul = BFT TX (5s mov / 30s quieto) · Rojo = Alerta sin GNSS o enlace."
+                                       TextColor="#94A3B8"
+                                       FontSize="10" />
+                                    </VerticalStackLayout>
+                                </Border>
                                 <!-- MI RUTA HISTÓRICA + CENTRAR -->
                                 <Border Padding="10"
                                 BackgroundColor="#111827"
@@ -1780,7 +1820,7 @@
                             </Button.Triggers>
                         </Button>
 
-                        <Button Text="TX ITDL"
+                        <Button Text="{Binding CopVm.SelectedObjectActionText}"
                                 Command="{Binding CopVm.TransmitSelectedObjectCommand}"
                                 HeightRequest="32"
                                 Padding="10,0"
