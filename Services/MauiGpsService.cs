@@ -1,11 +1,12 @@
 ﻿using SICOTAM.Models;
+using SICOTAM.Protocol;
 
 namespace SICOTAM.Services;
 
 public sealed class MauiGpsService : IGpsService
 {
-    private const double MaxAccuracyMeters = 25.0;
-    private const double MaxFixAgeSeconds = 15.0;
+    private const double MaxAccuracyMeters = ItdlConstants.MaxGnssAccuracyMeters;
+    private const double MaxFixAgeSeconds = ItdlConstants.MaxGpsFixAgeSeconds;
 
     public event EventHandler<GpsPosition>? PositionUpdated;
     public GpsPosition? LastKnownPosition { get; private set; }

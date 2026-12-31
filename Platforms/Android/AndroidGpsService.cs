@@ -2,6 +2,7 @@
 using Android.Locations;
 using Android.OS;
 using SICOTAM.Models;
+using SICOTAM.Protocol;
 using SICOTAM.Services;
 using AndroidLocation = Android.Locations.Location;
 
@@ -9,13 +10,13 @@ namespace SICOTAM.Platforms.Android;
 
 public sealed class AndroidGpsService : IGpsService
 {
-    private const long GpsMinTimeMs = 1000;
-    private const float GpsMinDistanceMeters = 0f;
-    private const long NetworkMinTimeMs = 2000;
-    private const double MaxGpsAccuracyMeters = 25.0;
-    private const double MaxNetworkAccuracyMeters = 20.0;
-    private const double MaxFixAgeSeconds = 15.0;
-    private static readonly TimeSpan GpsPriorityWindow = TimeSpan.FromSeconds(10);
+    private const long GpsMinTimeMs = ItdlConstants.GpsHardwareMinTimeMs;
+    private const float GpsMinDistanceMeters = ItdlConstants.GpsHardwareMinDistanceMeters;
+    private const long NetworkMinTimeMs = ItdlConstants.NetworkFallbackMinTimeMs;
+    private const double MaxGpsAccuracyMeters = ItdlConstants.MaxGnssAccuracyMeters;
+    private const double MaxNetworkAccuracyMeters = ItdlConstants.MaxNetworkAccuracyMeters;
+    private const double MaxFixAgeSeconds = ItdlConstants.MaxGpsFixAgeSeconds;
+    private static readonly TimeSpan GpsPriorityWindow = TimeSpan.FromSeconds(ItdlConstants.GpsPriorityWindowSeconds);
 
     private readonly object _sync = new();
     private LocationManager? _locationManager;
@@ -37,6 +38,9 @@ public sealed class AndroidGpsService : IGpsService
 
             if (status != PermissionStatus.Granted)
                 return false;
+
+            // Si ItdlForegroundService arrancó antes del permiso, promoverlo ahora a connectedDevice|location
+            ItdlForegroundService.PromoteLocationTypeIfNeeded(global::Android.App.Application.Context);
 
             await MainThread.InvokeOnMainThreadAsync(StartNativeListeners);
             return true;

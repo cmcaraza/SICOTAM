@@ -1,5 +1,6 @@
 ﻿using Mapsui.Projections;
 using NetTopologySuite.IO;
+using SICOTAM.Protocol;
 using NtsCoordinate = NetTopologySuite.Geometries.Coordinate;
 using NtsGeometry = NetTopologySuite.Geometries.Geometry;
 using NtsGeometryCollection = NetTopologySuite.Geometries.GeometryCollection;
@@ -18,8 +19,9 @@ public sealed record DecodedAoiGeometry(
 public static class WkbAoiDecoder
 {
     // En ITZAMNÁ / SICOTAM el radio viaja en kilómetros flotantes (1.0 = 1 km, 0.500 = 500 m, 0.01 = 10 m)
-    private const double RadiusToMetersMultiplier = 1000.0;
-    private const int CircleSegments = 48;
+    // Factor centralizado en ItdlConstants para validación cruzada en compuerta RF contra ITZAMNÁ.
+    private const double RadiusToMetersMultiplier = ItdlConstants.AoiRadiusToMetersMultiplier;
+    private const int CircleSegments = ItdlConstants.AoiCircleSegments;
 
     public static DecodedAoiGeometry? Decode(byte[]? wkbBytes, string areaTypeName, float radiusKm)
     {
@@ -42,7 +44,7 @@ public static class WkbAoiDecoder
             var center = points[0];
             double radiusMeters = radiusKm > 0
                 ? radiusKm * RadiusToMetersMultiplier
-                : 500.0;
+                : ItdlConstants.AoiDefaultCircleRadiusMeters;
 
             NtsPolygon circlePoly = BuildCircleMercatorPolygon(center.Lon, center.Lat, radiusMeters);
             return new DecodedAoiGeometry(circlePoly, center.Lat, center.Lon);

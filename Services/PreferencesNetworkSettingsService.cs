@@ -7,16 +7,18 @@ namespace SICOTAM.Services;
 
 public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
 {
-    public const string DefaultMulticastIp = "239.168.20.2";
-    public const int DefaultPort = 5005;
-    public const int DefaultTtl = 32;
-    public const int DefaultHeartbeatMs = 1000;
-    public const int DefaultHarrisNmeaPort = 10011;
+    public const string DefaultMulticastIp = ItdlConstants.DefaultMulticastAddress;
+    public const int DefaultPort = ItdlConstants.DefaultRfPort;
+    public const int DefaultTtl = ItdlConstants.DefaultMulticastTtl;
+    public const int DefaultHeartbeatMs = ItdlConstants.DefaultHeartbeatIntervalMs;
+    public const int DefaultPresenceTimeoutSeconds = ItdlConstants.DefaultPresenceTimeoutSeconds;
+    public const int DefaultHarrisNmeaPort = ItdlConstants.DefaultHarrisNmeaPort;
 
     private const string KeyMulticastIp = "itdl_multicast_ip";
     private const string KeyPort = "itdl_port";
     private const string KeyTtl = "itdl_ttl";
     private const string KeyHeartbeatMs = "itdl_heartbeat_ms";
+    private const string KeyPresenceTimeoutSec = "itdl_presence_timeout_sec";
     private const string KeyHarrisNmeaPort = "harris_nmea_port";
 
     public event Action? SettingsChanged;
@@ -36,6 +38,13 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
         CurrentOptions.MulticastTtl = Preferences.Default.Get(KeyTtl, DefaultTtl);
         CurrentOptions.HeartbeatIntervalMs = Preferences.Default.Get(KeyHeartbeatMs, DefaultHeartbeatMs);
         CurrentOptions.HarrisNmeaPort = Preferences.Default.Get(KeyHarrisNmeaPort, DefaultHarrisNmeaPort);
+
+        int savedTimeout = Preferences.Default.Get(KeyPresenceTimeoutSec, DefaultPresenceTimeoutSeconds);
+        int minTimeout = ComputeMinimumPresenceTimeoutSeconds(CurrentOptions.HeartbeatIntervalMs);
+        CurrentOptions.PresenceTimeoutSeconds = Math.Clamp(
+            savedTimeout,
+            minTimeout,
+            ItdlConstants.MaxPresenceTimeoutSeconds);
     }
 
     public bool TryValidateAndSave(
@@ -43,6 +52,7 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
         int port,
         int ttl,
         int heartbeatMs,
+        int presenceTimeoutSeconds,
         int harrisNmeaPort,
         out string errorMessage)
     {
@@ -51,7 +61,7 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
         if (!IPAddress.TryParse(cleanIp, out IPAddress? parsedIp) ||
             parsedIp.AddressFamily != AddressFamily.InterNetwork)
         {
-            errorMessage = "La dirección Multicast debe ser una IPv4 válida (ej. 239.168.20.2).";
+            errorMessage = $"La dirección Multicast debe ser una IPv4 válida (ej. {DefaultMulticastIp}).";
             return false;
         }
 
@@ -62,27 +72,41 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
             return false;
         }
 
-        if (port < 1024 || port > 65535)
+        if (port < ItdlConstants.MinUdpPort || port > ItdlConstants.MaxUdpPort)
         {
-            errorMessage = "El puerto UDP ITDL debe estar entre 1024 y 65535.";
+            errorMessage = $"El puerto UDP ITDL debe estar entre {ItdlConstants.MinUdpPort} y {ItdlConstants.MaxUdpPort}.";
             return false;
         }
 
-        if (ttl < 1 || ttl > 255)
+        if (ttl < ItdlConstants.MinMulticastTtl || ttl > ItdlConstants.MaxMulticastTtl)
         {
-            errorMessage = "El TTL debe estar entre 1 y 255 (recomendado 32 para radios Harris).";
+            errorMessage = $"El TTL debe estar entre {ItdlConstants.MinMulticastTtl} y {ItdlConstants.MaxMulticastTtl} (recomendado {DefaultTtl} para radios Harris).";
             return false;
         }
 
-        if (heartbeatMs < 250 || heartbeatMs > 60000)
+        if (heartbeatMs < ItdlConstants.MinHeartbeatIntervalMs || heartbeatMs > ItdlConstants.MaxHeartbeatIntervalMs)
         {
-            errorMessage = "El intervalo de Heartbeat debe estar entre 250 ms y 60000 ms.";
+            errorMessage = $"El intervalo de Heartbeat debe estar entre {ItdlConstants.MinHeartbeatIntervalMs} ms y {ItdlConstants.MaxHeartbeatIntervalMs} ms.";
             return false;
         }
 
-        if (harrisNmeaPort < 1024 || harrisNmeaPort > 65535)
+        if (presenceTimeoutSeconds < ItdlConstants.MinPresenceTimeoutSeconds ||
+            presenceTimeoutSeconds > ItdlConstants.MaxPresenceTimeoutSeconds)
         {
-            errorMessage = "El puerto UDP Harris NMEA debe estar entre 1024 y 65535.";
+            errorMessage = $"El timeout de presencia debe estar entre {ItdlConstants.MinPresenceTimeoutSeconds} s y {ItdlConstants.MaxPresenceTimeoutSeconds} s.";
+            return false;
+        }
+
+        int minRequiredTimeout = ComputeMinimumPresenceTimeoutSeconds(heartbeatMs);
+        if (presenceTimeoutSeconds < minRequiredTimeout)
+        {
+            errorMessage = $"El timeout de presencia debe ser al menos {minRequiredTimeout} s (>= {ItdlConstants.MinPresenceTimeoutHeartbeatMultiplier} × Heartbeat de {heartbeatMs} ms).";
+            return false;
+        }
+
+        if (harrisNmeaPort < ItdlConstants.MinUdpPort || harrisNmeaPort > ItdlConstants.MaxUdpPort)
+        {
+            errorMessage = $"El puerto UDP Harris NMEA debe estar entre {ItdlConstants.MinUdpPort} y {ItdlConstants.MaxUdpPort}.";
             return false;
         }
 
@@ -96,12 +120,14 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
         Preferences.Default.Set(KeyPort, port);
         Preferences.Default.Set(KeyTtl, ttl);
         Preferences.Default.Set(KeyHeartbeatMs, heartbeatMs);
+        Preferences.Default.Set(KeyPresenceTimeoutSec, presenceTimeoutSeconds);
         Preferences.Default.Set(KeyHarrisNmeaPort, harrisNmeaPort);
 
         CurrentOptions.MulticastAddress = cleanIp;
         CurrentOptions.Port = port;
         CurrentOptions.MulticastTtl = ttl;
         CurrentOptions.HeartbeatIntervalMs = heartbeatMs;
+        CurrentOptions.PresenceTimeoutSeconds = presenceTimeoutSeconds;
         CurrentOptions.HarrisNmeaPort = harrisNmeaPort;
 
         errorMessage = string.Empty;
@@ -115,9 +141,23 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
         Preferences.Default.Remove(KeyPort);
         Preferences.Default.Remove(KeyTtl);
         Preferences.Default.Remove(KeyHeartbeatMs);
+        Preferences.Default.Remove(KeyPresenceTimeoutSec);
         Preferences.Default.Remove(KeyHarrisNmeaPort);
 
         LoadIntoOptions();
         SettingsChanged?.Invoke();
+    }
+
+    private static int ComputeMinimumPresenceTimeoutSeconds(int heartbeatMs)
+    {
+        int safeHbMs = Math.Clamp(
+            heartbeatMs,
+            ItdlConstants.MinHeartbeatIntervalMs,
+            ItdlConstants.MaxHeartbeatIntervalMs);
+
+        int byHeartbeat = (int)Math.Ceiling(
+            (safeHbMs * (double)ItdlConstants.MinPresenceTimeoutHeartbeatMultiplier) / 1000.0);
+
+        return Math.Max(ItdlConstants.MinPresenceTimeoutSeconds, byHeartbeat);
     }
 }

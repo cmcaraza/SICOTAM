@@ -389,10 +389,23 @@
 
                 <!-- 1. PANEL CHAT TÁCTICO (EXCLUSIVO PARA MENSAJERÍA) -->
                 <Grid Grid.Row="1"
-                      RowDefinitions="*, Auto"
+                      RowDefinitions="Auto, *, Auto"
                       RowSpacing="8"
                       IsVisible="{Binding IsChatPanelOpen}">
-                    <CollectionView Grid.Row="0"
+                    <Button Grid.Row="0"
+                            Text="{Binding ChatVm.LoadHistoryButtonText}"
+                            Command="{Binding ChatVm.LoadMoreHistoryCommand}"
+                            IsVisible="{Binding ChatVm.HasMoreHistory}"
+                            BackgroundColor="#1E293B"
+                            BorderColor="#38BDF8"
+                            BorderWidth="1"
+                            TextColor="#7DD3FC"
+                            FontSize="11"
+                            FontAttributes="Bold"
+                            HeightRequest="34"
+                            CornerRadius="6" />
+
+                    <CollectionView Grid.Row="1"
                                     ItemsSource="{Binding ChatVm.Messages}"
                                     ItemsUpdatingScrollMode="KeepLastItemInView">
                         <CollectionView.EmptyView>
@@ -418,7 +431,7 @@
                         </CollectionView.ItemTemplate>
                     </CollectionView>
 
-                    <Grid Grid.Row="1" ColumnDefinitions="*, Auto" ColumnSpacing="6">
+                    <Grid Grid.Row="2" ColumnDefinitions="*, Auto" ColumnSpacing="6">
                         <Entry Grid.Column="0"
                                Text="{Binding ChatVm.OutgoingMessage}"
                                Placeholder="Mensaje táctico..."
@@ -1296,6 +1309,17 @@
                                 <Label Text="{Binding HudModeBadge, StringFormat='Modo activo: {0}'}"
                                        TextColor="#38BDF8"
                                        FontSize="12" />
+                                <Button Text="⚙ AJUSTES DE RED (EN CALIENTE)"
+                                        Command="{Binding OpenSettingsCommand}"
+                                        Margin="0,6,0,0"
+                                        HeightRequest="36"
+                                        BackgroundColor="#1E293B"
+                                        BorderColor="#4ADE80"
+                                        BorderWidth="1"
+                                        TextColor="#BBF7D0"
+                                        FontSize="11"
+                                        FontAttributes="Bold"
+                                        CornerRadius="6" />
                             </VerticalStackLayout>
                         </Border>
 
@@ -1828,7 +1852,22 @@
                                 FontAttributes="Bold"
                                 CornerRadius="6"
                                 BackgroundColor="#166534"
-                                TextColor="White" />
+                                TextColor="White">
+                            <Button.Triggers>
+                                <DataTrigger TargetType="Button"
+                                             Binding="{Binding CopVm.SelectedObjectActionText}"
+                                             Value="BFT OFF">
+                                    <Setter Property="BackgroundColor" Value="#0284C7" />
+                                    <Setter Property="TextColor" Value="White" />
+                                </DataTrigger>
+                                <DataTrigger TargetType="Button"
+                                             Binding="{Binding CopVm.SelectedObjectActionText}"
+                                             Value="BFT BLOQ">
+                                    <Setter Property="BackgroundColor" Value="#334155" />
+                                    <Setter Property="TextColor" Value="#CBD5E1" />
+                                </DataTrigger>
+                            </Button.Triggers>
+                        </Button>
                     </HorizontalStackLayout>
                 </Grid>
             </Grid>

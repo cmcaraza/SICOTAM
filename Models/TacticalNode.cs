@@ -7,4 +7,6 @@ public sealed record TacticalNode(
     string IpHost,
     string Role,
     byte[] MissionKey,
-    byte[] P2pKey);
+    byte[] P2pKey,
+    string IpWan = "",
+    string ModoComns = "RF");

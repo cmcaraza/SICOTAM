@@ -60,6 +60,8 @@ public sealed class CsvPlanComnsLoader : IPlanComnsLoader
         int idxMissionKey = -1;
         int idxP2pKey = -1;
         int idxFolio = -1;
+        int idxIpWan = -1;
+        int idxModoComns = -1;
 
         for (int i = 0; i < headers.Length; i++)
         {
@@ -88,6 +90,12 @@ public sealed class CsvPlanComnsLoader : IPlanComnsLoader
                 case "folio_mision":
                     idxFolio = i;
                     break;
+                case "ip_wan":
+                    idxIpWan = i;
+                    break;
+                case "modo_comns":
+                    idxModoComns = i;
+                    break;
             }
         }
 
@@ -106,6 +114,7 @@ public sealed class CsvPlanComnsLoader : IPlanComnsLoader
         // 2. Leer y validar todas las filas ANTES de invertir CPU en PBKDF2
         var rawRows = new List<ParsedCsvRow>();
         var seenIpHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenIpWans = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string? expectedMissionSecret = null;
         string? expectedFolio = null;
         int lineNumber = 1;
@@ -145,6 +154,30 @@ public sealed class CsvPlanComnsLoader : IPlanComnsLoader
             if (!seenIpHosts.Add(ipHost))
                 return Fail($"Error en línea {lineNumber} del CSV: ip_host duplicada ({ipHost}).");
 
+            string ipWan = (idxIpWan >= 0 && idxIpWan < fields.Length)
+                ? fields[idxIpWan].Trim()
+                : string.Empty;
+
+            if (!string.IsNullOrEmpty(ipWan))
+            {
+                if (!IsValidIpv4(ipWan))
+                    return Fail($"Error en línea {lineNumber} del CSV: dirección ip_wan inválida ({ipWan}).");
+
+                if (!seenIpWans.Add(ipWan))
+                    return Fail($"Error en línea {lineNumber} del CSV: ip_wan duplicada ({ipWan}).");
+            }
+
+            string rawModoComns = (idxModoComns >= 0 && idxModoComns < fields.Length)
+                ? fields[idxModoComns].Trim()
+                : string.Empty;
+
+            if (!TryNormalizeModoComns(rawModoComns, out string modoComns))
+            {
+                return Fail(
+                    $"Error en línea {lineNumber} del CSV: modo_comns inválido ('{rawModoComns}'). " +
+                    "Valores válidos: RF, WAN, RF_WAN, RF/WAN, WAN_HUB_1, WAN_HUB_2, RF/WAN_HUB_1, RF/WAN_HUB_2.");
+            }
+
             if (expectedMissionSecret is null)
             {
                 expectedMissionSecret = missionSecret;
@@ -159,7 +192,7 @@ public sealed class CsvPlanComnsLoader : IPlanComnsLoader
                     return Fail($"Error en línea {lineNumber} del CSV: folio_mision ({folioMision}) difiere del resto del plan ({expectedFolio}).");
             }
 
-            rawRows.Add(new ParsedCsvRow(nameCpa, ipRadio, ipHost, rol, p2pSecret));
+            rawRows.Add(new ParsedCsvRow(nameCpa, ipRadio, ipHost, rol, p2pSecret, ipWan, modoComns));
         }
 
         if (rawRows.Count == 0 || expectedMissionSecret is null || expectedFolio is null)
@@ -200,7 +233,9 @@ public sealed class CsvPlanComnsLoader : IPlanComnsLoader
                 row.IpHost,
                 row.Role,
                 missionKey.ToArray(),
-                p2pKey));
+                p2pKey,
+                row.IpWan,
+                row.ModoComns));
         }
 
         // Log seguro: nunca expone llaves derivadas en consola
@@ -236,10 +271,53 @@ public sealed class CsvPlanComnsLoader : IPlanComnsLoader
         return true;
     }
 
+    private static bool TryNormalizeModoComns(string rawValue, out string normalized)
+    {
+        if (string.IsNullOrWhiteSpace(rawValue))
+        {
+            normalized = "RF";
+            return true;
+        }
+
+        string upper = rawValue.Trim().ToUpperInvariant();
+        switch (upper)
+        {
+            case "RF":
+                normalized = "RF";
+                return true;
+            case "WAN":
+                normalized = "WAN";
+                return true;
+            case "RF_WAN":
+            case "RF/WAN":
+                normalized = "RF_WAN";
+                return true;
+            case "WAN_HUB_1":
+                normalized = "WAN_HUB_1";
+                return true;
+            case "WAN_HUB_2":
+                normalized = "WAN_HUB_2";
+                return true;
+            case "RF/WAN_HUB_1":
+            case "RF_WAN_HUB_1":
+                normalized = "RF/WAN_HUB_1";
+                return true;
+            case "RF/WAN_HUB_2":
+            case "RF_WAN_HUB_2":
+                normalized = "RF/WAN_HUB_2";
+                return true;
+            default:
+                normalized = string.Empty;
+                return false;
+        }
+    }
+
     private sealed record ParsedCsvRow(
         string NameCpa,
         string IpRadio,
         string IpHost,
         string Role,
-        string P2pSecret);
+        string P2pSecret,
+        string IpWan,
+        string ModoComns);
 }

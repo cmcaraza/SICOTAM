@@ -30,6 +30,7 @@ public sealed class AndroidItdlBackgroundService : IItdlBackgroundService
         bool alreadyRunning = ItdlForegroundService.PrepareStartStatus(status);
         if (alreadyRunning)
         {
+            ItdlForegroundService.PromoteLocationTypeIfNeeded(context);
             ItdlForegroundService.UpdateNotification(context, status);
             return;
         }

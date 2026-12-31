@@ -44,8 +44,21 @@ public sealed class MauiAppNavigationService : IAppNavigationService
             Window? window = Application.Current?.Windows.FirstOrDefault();
             if (window?.Page is NavigationPage navPage)
             {
+                if (navPage.CurrentPage is SettingsPage)
+                    return;
+
                 var settingsPage = _serviceProvider.GetRequiredService<SettingsPage>();
                 await navPage.PushAsync(settingsPage);
+                return;
+            }
+
+            if (window?.Page is Page currentPage)
+            {
+                if (currentPage.Navigation.ModalStack.LastOrDefault() is SettingsPage)
+                    return;
+
+                var settingsPage = _serviceProvider.GetRequiredService<SettingsPage>();
+                await currentPage.Navigation.PushModalAsync(settingsPage, animated: true);
             }
         });
     }
@@ -55,6 +68,12 @@ public sealed class MauiAppNavigationService : IAppNavigationService
         await MainThread.InvokeOnMainThreadAsync(async () =>
         {
             Window? window = Application.Current?.Windows.FirstOrDefault();
+            if (window?.Page is Page currentPage && currentPage.Navigation.ModalStack.Count > 0)
+            {
+                await currentPage.Navigation.PopModalAsync(animated: true);
+                return;
+            }
+
             if (window?.Page is NavigationPage navPage && navPage.Navigation.NavigationStack.Count > 1)
             {
                 await navPage.PopAsync();

@@ -111,20 +111,37 @@
                                            IsEnabled="{Binding IsNetworkEditingEnabled}"
                                            Keyboard="Numeric"
                                            BackgroundColor="#070B12"
-                                           TextColor="White" />
+                                           TextColor="White"
+                                           Placeholder="1000"
+                                           PlaceholderColor="#475569" />
                                 </VerticalStackLayout>
 
                                 <VerticalStackLayout Grid.Column="1" Spacing="4">
-                                    <Label Text="Puerto Harris NMEA" TextColor="#94A3B8" FontSize="12" />
-                                    <Entry Text="{Binding HarrisNmeaPortText}"
+                                    <Label Text="Timeout presencia (s)" TextColor="#94A3B8" FontSize="12" />
+                                    <Entry Text="{Binding PresenceTimeoutText}"
                                            IsEnabled="{Binding IsNetworkEditingEnabled}"
                                            Keyboard="Numeric"
                                            BackgroundColor="#070B12"
                                            TextColor="White"
-                                           Placeholder="10011"
+                                           Placeholder="40"
                                            PlaceholderColor="#475569" />
                                 </VerticalStackLayout>
                             </Grid>
+
+                            <Label Text="Presencia ONLINE → OFFLINE: 5–300 s, siempre ≥ 3 × Heartbeat (fábrica: 40 s)."
+                                   TextColor="#64748B"
+                                   FontSize="11" />
+
+                            <VerticalStackLayout Spacing="4">
+                                <Label Text="Puerto Harris NMEA (UDP)" TextColor="#94A3B8" FontSize="12" />
+                                <Entry Text="{Binding HarrisNmeaPortText}"
+                                       IsEnabled="{Binding IsNetworkEditingEnabled}"
+                                       Keyboard="Numeric"
+                                       BackgroundColor="#070B12"
+                                       TextColor="White"
+                                       Placeholder="10011"
+                                       PlaceholderColor="#475569" />
+                            </VerticalStackLayout>
 
                             <Grid ColumnDefinitions="*, *" ColumnSpacing="10" Margin="0,6,0,0">
                                 <Button Grid.Column="0"
