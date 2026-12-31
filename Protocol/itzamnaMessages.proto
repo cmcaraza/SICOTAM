@@ -22,6 +22,7 @@ message TacticalTrack{
     float vel_Track = 15;
     string callSign_Track = 16;
     string desc_Track = 17;
+    bytes id_tactico_remitente = 18;
 }
 
 // 2. PUNTOS DE INTERES(POI)
@@ -36,6 +37,7 @@ message PointOfInterest{
     bytes poi_source = 6;          //HASH
     bytes poi_class = 7;           //HASH
     string poi_description = 8;
+    bytes id_tactico_remitente = 9;
 }
 
 // 3. Área de Interés (AOI)
@@ -52,11 +54,25 @@ message AreaOfInterest{
     bytes aoi_class = 8;              //HASH
     string aoi_description = 9;
     bytes aoi_area_type = 10;         //HASH
+    bytes id_tactico_remitente = 11;
 }
+
+// 4. Presencia y banderas de estado del nodo (bitmask)
+
+enum NodeStatusFlag {
+    NODE_STATUS_UNKNOWN  = 0;
+    NODE_STATUS_ONLINE   = 1;   // Bit 0 (0x01): Nodo operativo / QRU
+    NODE_STATUS_RF       = 2;   // Bit 1 (0x02): Socket RF (ANW2C :5005) activo
+    NODE_STATUS_WAN      = 4;   // Bit 2 (0x04): Socket WAN (Tailscale :5006) activo
+    NODE_STATUS_GATEWAY  = 8;   // Bit 3 (0x08): Pasarela RF <-> WAN activa
+    NODE_STATUS_WAN_HUB  = 16;  // Bit 4 (0x10): Concentrador Fan-Out WAN activo
+    NODE_STATUS_BFT_TX   = 32;  // Bit 5 (0x20): Transmitiendo posicion propia (BFT ON)
+}
+
 message NodeHeartbeat {
     bytes id_tactico = 1;
     int64 timestamp = 2;  // 
-    int32 status_code = 3; // 1 = heartbeat
+    int32 status_code = 3; // Bitmask de NodeStatusFlag (1 = ONLINE / QRU)
 }
 
 // 5. chat táctico
