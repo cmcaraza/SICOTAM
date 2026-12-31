@@ -157,7 +157,8 @@ public sealed partial class CopViewModel : ObservableObject
         double? altitudeMeters,
         double? speedMps,
         double? courseDegrees,
-        bool isExternalHarris)
+        bool isExternalHarris,
+        double? accuracyMeters = null)
     {
         if (ownIdBytes is not { Length: > 0 })
             return;
@@ -173,14 +174,34 @@ public sealed partial class CopViewModel : ObservableObject
 
         _ownTrackIdHex = idHex;
 
+        double effectiveLat = latitude;
+        double effectiveLon = longitude;
+        double speed = speedMps ?? 0.0;
         float currentCourse = 0f;
+
         if (_tracksById.TryGetValue(idHex, out var existing))
         {
             currentCourse = existing.Course;
+
+            // Zona muerta visual estando detenido: evita temblor de la flecha en pantalla
+            if (!existing.IsRestored && speed < ItdlConstants.OwnArrowDeadzoneSpeedMps)
+            {
+                double moveMeters = CalculateHaversineMeters(existing.Latitude, existing.Longitude, latitude, longitude);
+                double deadzoneMeters = Math.Max(
+                    ItdlConstants.OwnArrowDeadzoneMinDistanceMeters,
+                    (accuracyMeters ?? 0.0) * ItdlConstants.OwnArrowDeadzoneAccuracyFactor);
+
+                if (moveMeters < deadzoneMeters)
+                {
+                    effectiveLat = existing.Latitude;
+                    effectiveLon = existing.Longitude;
+                }
+            }
         }
 
+        // Congelamiento de rumbo: solo actualiza rumbo GNSS si vel >= 1.5 m/s (~5.4 km/h)
         if (courseDegrees.HasValue && !double.IsNaN(courseDegrees.Value) &&
-            (speedMps ?? 0.0) >= 1.2)
+            speed >= ItdlConstants.OwnHeadingFreezeSpeedMps)
         {
             currentCourse = NormalizeDegrees((float)courseDegrees.Value);
         }
@@ -198,8 +219,8 @@ public sealed partial class CopViewModel : ObservableObject
             "AMIGO",
             "UNIDADPROPIA",
             dimName,
-            latitude,
-            longitude,
+            effectiveLat,
+            effectiveLon,
             altitudeFt,
             currentCourse,
             speedKnots,
@@ -274,27 +295,27 @@ public sealed partial class CopViewModel : ObservableObject
 
         OwnPositionVisualState visualState = _bftService.CurrentVisualState;
         string accentHex = ResolveOwnAccentHex(visualState);
+        bool visualChanged = existing.OwnVisualState != visualState ||
+                             !string.Equals(existing.AccentHex, accentHex, StringComparison.OrdinalIgnoreCase);
 
-        if (existing.OwnVisualState == visualState &&
-            string.Equals(existing.AccentHex, accentHex, StringComparison.OrdinalIgnoreCase))
+        CopTrackItem current = existing;
+        if (visualChanged)
         {
-            return;
+            current = existing with
+            {
+                OwnVisualState = visualState,
+                AccentHex = accentHex
+            };
+
+            _tracksById[ownId] = current;
+            RefreshUiCollections();
+            TracksChanged?.Invoke();
         }
-
-        var updated = existing with
-        {
-            OwnVisualState = visualState,
-            AccentHex = accentHex
-        };
-
-        _tracksById[ownId] = updated;
-        RefreshUiCollections();
-        TracksChanged?.Invoke();
 
         if (SelectedObject is { Kind: TacticalObjectKind.Track } sel &&
             string.Equals(sel.IdTacticoHex, ownId, StringComparison.OrdinalIgnoreCase))
         {
-            ShowTrackCard(updated, keepTrailState: true);
+            ShowTrackCard(current, keepTrailState: true);
         }
     }
 
@@ -647,7 +668,7 @@ public sealed partial class CopViewModel : ObservableObject
                 entity.UpdatedUtcMs);
         }
 
-        IReadOnlyList<TrackHistoryEntity> ownHistory = await _missionDb.GetOwnRouteTrailAsync(500).ConfigureAwait(false);
+        IReadOnlyList<TrackHistoryEntity> ownHistory = await _missionDb.GetOwnRouteTrailAsync().ConfigureAwait(false);
         lock (_ownTrailSync)
         {
             _ownTrailPoints.Clear();
@@ -1071,7 +1092,7 @@ public sealed partial class CopViewModel : ObservableObject
         }
 
         IReadOnlyList<TrackHistoryEntity> history =
-            await _missionDb.GetTrackTrailAsync(current.IdTacticoHex, maxPoints: 150).ConfigureAwait(false);
+            await _missionDb.GetTrackTrailAsync(current.IdTacticoHex).ConfigureAwait(false);
 
         var coords = history
             .Select(p => ((double)p.LonTrack, (double)p.LatTrack))
@@ -1123,8 +1144,12 @@ public sealed partial class CopViewModel : ObservableObject
                         AltitudTrack = entity.AltitudTrack,
                         CursoTrack = entity.CursoTrack,
                         VelTrack = entity.VelTrack,
-                        CallSignTrack = cs.Length > 150 ? cs[..150] : cs,
-                        DescTrack = desc.Length > 250 ? desc[..250] : desc
+                        CallSignTrack = cs.Length > ItdlConstants.MaxTrackCallSignLength
+                            ? cs[..ItdlConstants.MaxTrackCallSignLength]
+                            : cs,
+                        DescTrack = desc.Length > ItdlConstants.MaxTacticalDescriptionLength
+                            ? desc[..ItdlConstants.MaxTacticalDescriptionLength]
+                            : desc
                     };
 
                     bool sent = await _itdlController.SendTrackAsync(proto).ConfigureAwait(false);
@@ -1165,13 +1190,17 @@ public sealed partial class CopViewModel : ObservableObject
                     var proto = new PointOfInterest
                     {
                         IdTactico = ByteString.CopyFrom(entity.IdTactico),
-                        PoiName = name.Length > 50 ? name[..50] : name,
+                        PoiName = name.Length > ItdlConstants.MaxPoiNameLength
+                            ? name[..ItdlConstants.MaxPoiNameLength]
+                            : name,
                         PoiLatitude = entity.PoiLatitude,
                         PoiLongitude = entity.PoiLongitude,
                         PoiAltitude = entity.PoiAltitude,
                         PoiSource = ByteString.CopyFrom(itdlSource),
                         PoiClass = ByteString.CopyFrom(entity.PoiClass),
-                        PoiDescription = desc.Length > 250 ? desc[..250] : desc
+                        PoiDescription = desc.Length > ItdlConstants.MaxTacticalDescriptionLength
+                            ? desc[..ItdlConstants.MaxTacticalDescriptionLength]
+                            : desc
                     };
 
                     bool sent = await _itdlController.SendPoiAsync(proto).ConfigureAwait(false);
@@ -1218,7 +1247,9 @@ public sealed partial class CopViewModel : ObservableObject
                         Radius = entity.Radius,
                         AoiSource = ByteString.CopyFrom(itdlSource),
                         AoiClass = ByteString.CopyFrom(entity.AoiClass),
-                        AoiDescription = desc.Length > 250 ? desc[..250] : desc,
+                        AoiDescription = desc.Length > ItdlConstants.MaxTacticalDescriptionLength
+                            ? desc[..ItdlConstants.MaxTacticalDescriptionLength]
+                            : desc,
                         AoiAreaType = ByteString.CopyFrom(entity.AoiAreaType)
                     };
 
@@ -1597,6 +1628,21 @@ public sealed partial class CopViewModel : ObservableObject
     {
         float mod = deg % 360f;
         return mod < 0f ? mod + 360f : mod;
+    }
+
+    private static double CalculateHaversineMeters(double lat1, double lon1, double lat2, double lon2)
+    {
+        const double EarthRadiusMeters = 6_371_000.0;
+        double dLat = (lat2 - lat1) * (Math.PI / 180.0);
+        double dLon = (lon2 - lon1) * (Math.PI / 180.0);
+        double rLat1 = lat1 * (Math.PI / 180.0);
+        double rLat2 = lat2 * (Math.PI / 180.0);
+
+        double sinLat = Math.Sin(dLat / 2.0);
+        double sinLon = Math.Sin(dLon / 2.0);
+        double a = (sinLat * sinLat) + (Math.Cos(rLat1) * Math.Cos(rLat2) * sinLon * sinLon);
+        double c = 2.0 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1.0 - a));
+        return EarthRadiusMeters * c;
     }
 
     private static string ResolveOwnAccentHex(OwnPositionVisualState state) => state switch

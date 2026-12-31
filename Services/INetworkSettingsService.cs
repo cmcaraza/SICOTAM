@@ -15,6 +15,7 @@ public interface INetworkSettingsService
         int port,
         int ttl,
         int heartbeatMs,
+        int presenceTimeoutSeconds,
         int harrisNmeaPort,
         out string errorMessage);
 

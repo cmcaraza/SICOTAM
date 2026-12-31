@@ -8,11 +8,11 @@ namespace SICOTAM.Services;
 
 public sealed class OwnPositionBftService : IOwnPositionBftService
 {
-    private const double MovingMinDistanceMeters = 5.0;
-    private static readonly TimeSpan MovingTxInterval = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan StationaryTxInterval = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan SignalTimeout = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan SummaryLogInterval = TimeSpan.FromSeconds(60);
+    private const double MovingMinDistanceMeters = ItdlConstants.BftMovingMinDistanceMeters;
+    private static readonly TimeSpan MovingTxInterval = TimeSpan.FromSeconds(ItdlConstants.BftMovingTxIntervalSeconds);
+    private static readonly TimeSpan StationaryTxInterval = TimeSpan.FromSeconds(ItdlConstants.BftStationaryTxIntervalSeconds);
+    private static readonly TimeSpan SignalTimeout = TimeSpan.FromSeconds(ItdlConstants.BftSignalLossAlertSeconds);
+    private static readonly TimeSpan SummaryLogInterval = TimeSpan.FromSeconds(ItdlConstants.BftSummaryLogIntervalSeconds);
 
     private readonly IItdlController _itdlController;
     private readonly IPlanComnsRegistry _planRegistry;
@@ -548,6 +548,9 @@ public sealed class OwnPositionBftService : IOwnPositionBftService
                   prevLost != IsSignalLost ||
                   !string.Equals(prevSummary, StatusSummary, StringComparison.Ordinal) ||
                   !string.Equals(prevBanner, AlertBannerText, StringComparison.Ordinal);
+
+        // Sincronizar bit NODE_STATUS_BFT_TX en NodeHeartbeat
+        _itdlController.SetBftTransmitting(CurrentVisualState == OwnPositionVisualState.Transmitting);
     }
 
     private void LogAlertTransitionLocked(string reasonKey, string message)
@@ -584,6 +587,7 @@ public sealed class OwnPositionBftService : IOwnPositionBftService
         try { _loopCts?.Cancel(); } catch { }
         try { _loopCts?.Dispose(); } catch { }
         _loopCts = null;
+        _itdlController.SetBftTransmitting(false);
     }
 
     private static string ResolveDimensionFromRole(string? role)

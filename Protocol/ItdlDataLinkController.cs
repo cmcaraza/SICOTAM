@@ -1,6 +1,8 @@
-﻿using System.Net;
+﻿using System.Collections.Concurrent;
+using System.Net;
 using Google.Protobuf;
 using Itzamna.Itdl;
+using SICOTAM.Models;
 using SICOTAM.Services;
 
 namespace SICOTAM.Protocol;
@@ -15,13 +17,25 @@ public sealed class ItdlDataLinkController : IItdlController
     private readonly IItdlFrameParser _frameParser;
     private readonly IPlanComnsRegistry _registry;
     private readonly ItdlNetworkOptions _options;
+    private readonly INetworkSettingsService _networkSettings;
     private readonly IWifiNetworkMonitorService _wifiMonitor;
     private readonly IItdlBackgroundService _backgroundService;
     private readonly ITacticalLogService _logService;
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
 
+    // Tabla en RAM de nodos activos indexada por id_tactico (hex 32 B)
+    private readonly ConcurrentDictionary<string, ActiveNodeState> _onlineNodes =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private CancellationTokenSource? _heartbeatCts;
+    private CancellationTokenSource? _presenceSweepCts;
     private bool _autoReconnectEnabled;
+    private bool _isBftTransmitting;
+
+    private string _activeMulticastAddress = string.Empty;
+    private int _activePort;
+    private int _activeMulticastTtl;
+    private int _activeHeartbeatIntervalMs;
 
     private int _rxHeartbeatCounter;
     private DateTime _lastHbLogUtc = DateTime.MinValue;
@@ -30,6 +44,7 @@ public sealed class ItdlDataLinkController : IItdlController
 
     public event Action<string>? StatusChanged;
     public event Action<string, string, byte[]>? HeartbeatReceived;
+    public event Action<IReadOnlyList<ActiveNodeState>>? OnlineNodesChanged;
     public event Action<string, string, TacticalChat>? ChatReceived;
     public event Action<string, TacticalChat>? ChatSent;
     public event Action<TacticalTrack, string>? TrackReceived;
@@ -37,6 +52,7 @@ public sealed class ItdlDataLinkController : IItdlController
     public event Action<AreaOfInterest, string>? AoiReceived;
 
     public bool IsRunning => _transport.IsRunning;
+    public bool IsBftTransmitting => Volatile.Read(ref _isBftTransmitting);
     public string? LocalIpHost { get; private set; }
     public string? LocalNameCpa { get; private set; }
 
@@ -46,6 +62,7 @@ public sealed class ItdlDataLinkController : IItdlController
         IItdlFrameParser frameParser,
         IPlanComnsRegistry registry,
         ItdlNetworkOptions options,
+        INetworkSettingsService networkSettings,
         IWifiNetworkMonitorService wifiMonitor,
         IItdlBackgroundService backgroundService,
         ITacticalLogService logService)
@@ -55,6 +72,7 @@ public sealed class ItdlDataLinkController : IItdlController
         _frameParser = frameParser ?? throw new ArgumentNullException(nameof(frameParser));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _networkSettings = networkSettings ?? throw new ArgumentNullException(nameof(networkSettings));
         _wifiMonitor = wifiMonitor ?? throw new ArgumentNullException(nameof(wifiMonitor));
         _backgroundService = backgroundService ?? throw new ArgumentNullException(nameof(backgroundService));
         _logService = logService ?? throw new ArgumentNullException(nameof(logService));
@@ -68,11 +86,31 @@ public sealed class ItdlDataLinkController : IItdlController
 
         _wifiMonitor.WifiReady += OnWifiReady;
         _wifiMonitor.WifiLost += OnWifiLost;
+        _networkSettings.SettingsChanged += OnNetworkSettingsChanged;
+    }
+
+    public IReadOnlyList<ActiveNodeState> GetOnlineNodesSnapshot() =>
+        _onlineNodes.Values
+            .OrderBy(n => n.NameCpa, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    public void SetBftTransmitting(bool isTransmitting)
+    {
+        bool previous = Volatile.Read(ref _isBftTransmitting);
+        Volatile.Write(ref _isBftTransmitting, isTransmitting);
+
+        if (previous != isTransmitting && IsRunning)
+        {
+            _ = Task.Run(() => TrySendHeartbeatSafeAsync(CancellationToken.None));
+        }
     }
 
     public async Task<bool> StartAsync(CancellationToken cancellationToken = default)
     {
         _autoReconnectEnabled = true;
+        _networkSettings.LoadIntoOptions();
+        StartPresenceSweepIfNeeded();
+
         _backgroundService.Start("Enlace ITDL iniciando. Esperando red Wi-Fi táctica...");
         _wifiMonitor.StartMonitoring();
 
@@ -91,6 +129,7 @@ public sealed class ItdlDataLinkController : IItdlController
     {
         _autoReconnectEnabled = false;
         _wifiMonitor.StopMonitoring();
+        StopPresenceSweepAndClear();
 
         _lifecycleLock.Wait();
         try
@@ -105,6 +144,66 @@ public sealed class ItdlDataLinkController : IItdlController
         _backgroundService.Stop();
         _logService.Log("RED", "Enlace ITDL detenido.");
         StatusChanged?.Invoke("Enlace ITDL detenido.");
+    }
+
+    private void OnNetworkSettingsChanged()
+    {
+        _networkSettings.LoadIntoOptions();
+        SweepExpiredNodes();
+
+        if (!_autoReconnectEnabled)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                bool needsTransportRestart;
+                bool needsHeartbeatRestart;
+
+                await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (!_autoReconnectEnabled || !IsRunning)
+                        return;
+
+                    needsTransportRestart =
+                        !string.Equals(_activeMulticastAddress, _options.MulticastAddress, StringComparison.OrdinalIgnoreCase) ||
+                        _activePort != _options.Port ||
+                        _activeMulticastTtl != _options.MulticastTtl;
+
+                    needsHeartbeatRestart = _activeHeartbeatIntervalMs != _options.HeartbeatIntervalMs;
+
+                    if (!needsTransportRestart && needsHeartbeatRestart)
+                    {
+                        RestartHeartbeatLoopLocked(CancellationToken.None);
+                        _logService.Log(
+                            "RED",
+                            $"Heartbeat ITDL actualizado en caliente: {_options.HeartbeatIntervalMs} ms | Timeout presencia: {_options.PresenceTimeoutSeconds} s");
+                        return;
+                    }
+                }
+                finally
+                {
+                    _lifecycleLock.Release();
+                }
+
+                if (needsTransportRestart)
+                {
+                    bool restarted = await EnsureConnectedAsync(forceRestart: true, CancellationToken.None).ConfigureAwait(false);
+                    if (restarted)
+                    {
+                        _logService.Log(
+                            "RED",
+                            $"Red ITDL reconfigurada en caliente -> {_options.MulticastAddress}:{_options.Port} (TTL {_options.MulticastTtl}, HB {_options.HeartbeatIntervalMs} ms, Timeout {_options.PresenceTimeoutSeconds} s)");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logService.Log("RED-ERR", $"Error aplicando configuración de red en caliente: {ex.Message}");
+            }
+        });
     }
 
     private void OnWifiReady(bool forceRestart)
@@ -222,14 +321,16 @@ public sealed class ItdlDataLinkController : IItdlController
             byte[]? myId = _registry.GetIdTacticoForIp(LocalIpHost);
             LocalNameCpa = myId is not null ? _registry.GetNameCpaByIdTactico(myId) : "LOCAL";
 
-            _heartbeatCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            _ = Task.Run(() => HeartbeatLoopAsync(_heartbeatCts.Token));
+            _activeMulticastAddress = _options.MulticastAddress;
+            _activePort = _options.Port;
+            _activeMulticastTtl = _options.MulticastTtl;
+            RestartHeartbeatLoopLocked(cancellationToken);
 
             _backgroundService.UpdateStatus(
                 $"ITDL ACTIVO: {LocalNameCpa} ({LocalIpHost}) -> {_options.MulticastAddress}:{_options.Port}");
 
             string activeMsg =
-                $"ITDL ACTIVO ({LocalIpHost}) -> {_options.MulticastAddress}:{_options.Port} | HB {_options.HeartbeatIntervalMs} ms";
+                $"ITDL ACTIVO ({LocalIpHost}) -> {_options.MulticastAddress}:{_options.Port} | HB {_options.HeartbeatIntervalMs} ms | TO {_options.PresenceTimeoutSeconds} s";
             _logService.Log("RED", activeMsg);
             StatusChanged?.Invoke(activeMsg);
 
@@ -241,6 +342,17 @@ public sealed class ItdlDataLinkController : IItdlController
         }
     }
 
+    private void RestartHeartbeatLoopLocked(CancellationToken cancellationToken)
+    {
+        try { _heartbeatCts?.Cancel(); } catch { }
+        try { _heartbeatCts?.Dispose(); } catch { }
+
+        _activeHeartbeatIntervalMs = _options.HeartbeatIntervalMs;
+        _heartbeatCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        CancellationToken hbToken = _heartbeatCts.Token;
+        _ = Task.Run(() => HeartbeatLoopAsync(hbToken));
+    }
+
     private void StopTransportOnly()
     {
         try { _heartbeatCts?.Cancel(); } catch { }
@@ -250,6 +362,21 @@ public sealed class ItdlDataLinkController : IItdlController
         _transport.Stop();
         LocalIpHost = null;
         LocalNameCpa = null;
+        _activeMulticastAddress = string.Empty;
+        _activePort = 0;
+        _activeMulticastTtl = 0;
+        _activeHeartbeatIntervalMs = 0;
+    }
+
+    private int BuildLocalStatusCode()
+    {
+        int flags = (int)NodeStatusFlag.NodeStatusOnline | (int)NodeStatusFlag.NodeStatusRf;
+        if (Volatile.Read(ref _isBftTransmitting))
+        {
+            flags |= (int)NodeStatusFlag.NodeStatusBftTx;
+        }
+
+        return flags;
     }
 
     public async Task<bool> SendHeartbeatAsync(CancellationToken cancellationToken = default)
@@ -267,7 +394,7 @@ public sealed class ItdlDataLinkController : IItdlController
         {
             IdTactico = ByteString.CopyFrom(myIdTactico),
             Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            StatusCode = 1
+            StatusCode = BuildLocalStatusCode()
         };
 
         byte[] payload = hb.ToByteArray();
@@ -334,6 +461,7 @@ public sealed class ItdlDataLinkController : IItdlController
         if (track is null || track.IdTactico.IsEmpty)
             return Task.FromResult(false);
 
+        StampRemitenteIfMissing(track);
         return SendTacticalMessageAsync(ItdlMessageType.Track, "TRK", track, cancellationToken);
     }
 
@@ -342,6 +470,7 @@ public sealed class ItdlDataLinkController : IItdlController
         if (poi is null || poi.IdTactico.IsEmpty)
             return Task.FromResult(false);
 
+        StampRemitenteIfMissing(poi);
         return SendTacticalMessageAsync(ItdlMessageType.Poi, "POI", poi, cancellationToken);
     }
 
@@ -350,6 +479,7 @@ public sealed class ItdlDataLinkController : IItdlController
         if (aoi is null || aoi.IdTactico.IsEmpty || aoi.AoiCoordPoligon.IsEmpty)
             return Task.FromResult(false);
 
+        StampRemitenteIfMissing(aoi);
         return SendTacticalMessageAsync(ItdlMessageType.Aoi, "AOI", aoi, cancellationToken);
     }
 
@@ -358,7 +488,33 @@ public sealed class ItdlDataLinkController : IItdlController
         if (track is null || track.IdTactico.IsEmpty)
             return Task.FromResult(false);
 
+        StampRemitenteIfMissing(track);
         return SendTacticalMessageAsync(ItdlMessageType.Track, "BFT", track, cancellationToken, suppressLogs: true);
+    }
+
+    private void StampRemitenteIfMissing(IMessage message)
+    {
+        if (string.IsNullOrEmpty(LocalIpHost))
+            return;
+
+        byte[]? myIdTactico = _registry.GetIdTacticoForIp(LocalIpHost);
+        if (myIdTactico is not { Length: > 0 })
+            return;
+
+        switch (message)
+        {
+            case TacticalTrack track when track.IdTacticoRemitente.IsEmpty:
+                track.IdTacticoRemitente = ByteString.CopyFrom(myIdTactico);
+                break;
+
+            case PointOfInterest poi when poi.IdTacticoRemitente.IsEmpty:
+                poi.IdTacticoRemitente = ByteString.CopyFrom(myIdTactico);
+                break;
+
+            case AreaOfInterest aoi when aoi.IdTacticoRemitente.IsEmpty:
+                aoi.IdTacticoRemitente = ByteString.CopyFrom(myIdTactico);
+                break;
+        }
     }
 
     private async Task<bool> SendTacticalMessageAsync(
@@ -415,7 +571,7 @@ public sealed class ItdlDataLinkController : IItdlController
 
     private async Task HeartbeatLoopAsync(CancellationToken ct)
     {
-        int intervalMs = Math.Max(250, _options.HeartbeatIntervalMs);
+        int intervalMs = Math.Max(ItdlConstants.MinHeartbeatIntervalMs, _options.HeartbeatIntervalMs);
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(intervalMs));
 
         try
@@ -480,7 +636,15 @@ public sealed class ItdlDataLinkController : IItdlController
                         byte[] idBytes = hb.IdTactico.ToByteArray();
                         if (idBytes.Length > 0)
                         {
-                            string nameCpa = _registry.GetNameCpaByIdTactico(idBytes);
+                            string idHex = Convert.ToHexString(idBytes);
+                            TacticalNode? knownNode = _registry.GetNodeByIdTacticoHex(idHex);
+                            string nameCpa = knownNode?.NameCpa ?? "DESCONOCIDO";
+                            string role = knownNode?.Role ?? string.Empty;
+                            int statusCode = hb.StatusCode != 0
+                                ? hb.StatusCode
+                                : (int)NodeStatusFlag.NodeStatusOnline;
+
+                            RegisterActiveNodeHeartbeat(idHex, nameCpa, role, senderIp, statusCode);
                             RecordHeartbeatLog();
                             HeartbeatReceived?.Invoke(nameCpa, senderIp, idBytes);
                         }
@@ -561,11 +725,118 @@ public sealed class ItdlDataLinkController : IItdlController
         }
     }
 
+    private void RegisterActiveNodeHeartbeat(
+        string idTacticoHex,
+        string nameCpa,
+        string role,
+        string senderIp,
+        int statusCode)
+    {
+        DateTime nowUtc = DateTime.UtcNow;
+        var nextState = new ActiveNodeState(idTacticoHex, nameCpa, role, senderIp, statusCode, nowUtc);
+
+        bool changed = false;
+        _onlineNodes.AddOrUpdate(
+            idTacticoHex,
+            _ =>
+            {
+                changed = true;
+                return nextState;
+            },
+            (_, existing) =>
+            {
+                if (!string.Equals(existing.NameCpa, nextState.NameCpa, StringComparison.Ordinal) ||
+                    !string.Equals(existing.LastIp, nextState.LastIp, StringComparison.OrdinalIgnoreCase) ||
+                    existing.StatusCode != nextState.StatusCode)
+                {
+                    changed = true;
+                }
+
+                return nextState;
+            });
+
+        if (changed)
+        {
+            OnlineNodesChanged?.Invoke(GetOnlineNodesSnapshot());
+        }
+    }
+
+    private void StartPresenceSweepIfNeeded()
+    {
+        if (_presenceSweepCts is not null && !_presenceSweepCts.IsCancellationRequested)
+            return;
+
+        var cts = new CancellationTokenSource();
+        _presenceSweepCts = cts;
+        _ = Task.Run(() => PresenceSweepLoopAsync(cts.Token));
+    }
+
+    private void StopPresenceSweepAndClear()
+    {
+        try { _presenceSweepCts?.Cancel(); } catch { }
+        try { _presenceSweepCts?.Dispose(); } catch { }
+        _presenceSweepCts = null;
+
+        if (!_onlineNodes.IsEmpty)
+        {
+            _onlineNodes.Clear();
+            OnlineNodesChanged?.Invoke(Array.Empty<ActiveNodeState>());
+        }
+    }
+
+    private async Task PresenceSweepLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(ItdlConstants.PresenceSweepIntervalSeconds));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                SweepExpiredNodes();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void SweepExpiredNodes()
+    {
+        if (_onlineNodes.IsEmpty)
+            return;
+
+        int timeoutSec = Math.Clamp(
+            _options.PresenceTimeoutSeconds,
+            ItdlConstants.MinPresenceTimeoutSeconds,
+            ItdlConstants.MaxPresenceTimeoutSeconds);
+
+        DateTime nowUtc = DateTime.UtcNow;
+        List<string>? expiredNames = null;
+
+        foreach (KeyValuePair<string, ActiveNodeState> kv in _onlineNodes)
+        {
+            if ((nowUtc - kv.Value.LastSeenUtc).TotalSeconds < timeoutSec)
+                continue;
+
+            if (_onlineNodes.TryRemove(kv))
+            {
+                expiredNames ??= [];
+                expiredNames.Add(kv.Value.NameCpa);
+            }
+        }
+
+        if (expiredNames is { Count: > 0 })
+        {
+            _logService.Log("RED", $"Nodo OFFLINE por timeout ({timeoutSec} s): {string.Join(", ", expiredNames)}");
+            OnlineNodesChanged?.Invoke(GetOnlineNodesSnapshot());
+        }
+    }
+
     public void Dispose()
     {
         _transport.DatagramReceived -= OnDatagramReceived;
         _wifiMonitor.WifiReady -= OnWifiReady;
         _wifiMonitor.WifiLost -= OnWifiLost;
+        _networkSettings.SettingsChanged -= OnNetworkSettingsChanged;
         Stop();
         _wifiMonitor.Dispose();
         _lifecycleLock.Dispose();

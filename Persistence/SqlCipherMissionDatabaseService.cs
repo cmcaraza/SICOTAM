@@ -10,8 +10,9 @@ namespace SICOTAM.Persistence;
 
 public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
 {
-    private const double LocalMinDistanceMeters = 5.0;
-    private static readonly TimeSpan RemoteTrackMinSaveInterval = TimeSpan.FromSeconds(5);
+    private const double LocalMinDistanceMeters = ItdlConstants.LocalRouteMinStepMeters;
+    private static readonly TimeSpan RemoteTrackMinSaveInterval =
+        TimeSpan.FromSeconds(ItdlConstants.RemoteTrackMinSaveIntervalSeconds);
 
     private readonly ITacticalLogService _logService;
     private readonly SemaphoreSlim _dbLock = new(1, 1);
@@ -22,7 +23,7 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
     private string _activeFolio = string.Empty;
     private string _activeDbPath = string.Empty;
     private (double Lat, double Lon, DateTime Utc)? _lastLocalSavedPoint;
-    private (double Lat, double Lon)? _pendingLocalJump;
+    private (double Lat, double Lon, DateTime Utc)? _pendingLocalJump;
 
     public bool IsOpen => _connection is not null;
     public string ActiveFolio => _activeFolio;
@@ -162,7 +163,8 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         }
     }
 
-    public async Task<IReadOnlyList<ChatMessageEntity>> GetRecentChatMessagesAsync(int limit = 15)
+    public async Task<IReadOnlyList<ChatMessageEntity>> GetRecentChatMessagesAsync(
+        int limit = ItdlConstants.ChatInitialHistoryLimit)
     {
         SQLiteAsyncConnection? conn = _connection;
         if (conn is null || limit <= 0)
@@ -170,11 +172,9 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
 
         try
         {
-            List<ChatMessageEntity> newestFirst = await conn.Table<ChatMessageEntity>()
-                .OrderByDescending(m => m.TimestampMs)
-                .Take(limit)
-                .ToListAsync()
-                .ConfigureAwait(false);
+            List<ChatMessageEntity> newestFirst = await conn.QueryAsync<ChatMessageEntity>(
+                "SELECT * FROM chat_messages ORDER BY timestamp_ms DESC, id_mensaje_hex DESC LIMIT ?;",
+                limit).ConfigureAwait(false);
 
             newestFirst.Reverse();
             return newestFirst;
@@ -186,20 +186,76 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         }
     }
 
+    public async Task<int> GetChatMessageCountAsync()
+    {
+        SQLiteAsyncConnection? conn = _connection;
+        if (conn is null)
+            return 0;
+
+        try
+        {
+            return await conn.Table<ChatMessageEntity>().CountAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logService.Log("DB-ERR", $"Error contando mensajes de chat: {ex.Message}");
+            return 0;
+        }
+    }
+
+    public async Task<IReadOnlyList<ChatMessageEntity>> GetOlderChatMessagesAsync(
+        long beforeTimestampMs,
+        string beforeIdMensajeHex,
+        int limit = ItdlConstants.ChatHistoryPageSize)
+    {
+        SQLiteAsyncConnection? conn = _connection;
+        if (conn is null || limit <= 0)
+            return Array.Empty<ChatMessageEntity>();
+
+        string safeIdHex = beforeIdMensajeHex ?? string.Empty;
+
+        try
+        {
+            const string sql = """
+                SELECT *
+                FROM chat_messages
+                WHERE timestamp_ms < ? OR (timestamp_ms = ? AND id_mensaje_hex < ?)
+                ORDER BY timestamp_ms DESC, id_mensaje_hex DESC
+                LIMIT ?;
+                """;
+
+            List<ChatMessageEntity> olderNewestFirst = await conn.QueryAsync<ChatMessageEntity>(
+                sql,
+                beforeTimestampMs,
+                beforeTimestampMs,
+                safeIdHex,
+                limit).ConfigureAwait(false);
+
+            olderNewestFirst.Reverse();
+            return olderNewestFirst;
+        }
+        catch (Exception ex)
+        {
+            _logService.Log("DB-ERR", $"Error cargando historial antiguo de chat: {ex.Message}");
+            return Array.Empty<ChatMessageEntity>();
+        }
+    }
+
     public async Task<bool> SaveLocalPositionIfMovedAsync(
         byte[] localIdTactico,
         string localCallSign,
         double latitude,
         double longitude,
         double altitude,
-        double? accuracyMeters = null)
+        double? accuracyMeters = null,
+        double? speedMps = null)
     {
         SQLiteAsyncConnection? conn = _connection;
         if (conn is null || localIdTactico is not { Length: > 0 })
             return false;
 
-        // Para grabar un punto nuevo en el histórico, exigir precisión aceptable (<= 18 m)
-        if (accuracyMeters.HasValue && accuracyMeters.Value > 18.0)
+        // Umbral GNSS unificado v2.0.0 (pantalla y BD): <= 20 m
+        if (accuracyMeters.HasValue && accuracyMeters.Value > ItdlConstants.MaxGnssAccuracyMeters)
             return false;
 
         DateTime nowUtc = DateTime.UtcNow;
@@ -208,9 +264,9 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         {
             double distMeters = CalculateHaversineMeters(prev.Lat, prev.Lon, latitude, longitude);
 
-            // Paso mínimo de 5 m (y nunca menor al 50 % del error reportado para evitar ruido estando quieto)
+            // Paso mínimo dinámico: max(5 m, precisión * 0.5)
             double dynamicMinStep = accuracyMeters.HasValue
-                ? Math.Max(LocalMinDistanceMeters, accuracyMeters.Value * 0.5)
+                ? Math.Max(LocalMinDistanceMeters, accuracyMeters.Value * ItdlConstants.LocalRouteAccuracyStepFactor)
                 : LocalMinDistanceMeters;
 
             if (distMeters < dynamicMinStep)
@@ -222,17 +278,31 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             double elapsedSec = Math.Max(0.5, (nowUtc - prev.Utc).TotalSeconds);
             double impliedSpeedMps = distMeters / elapsedSec;
 
-            // Si es un salto brusco e irreal (> 35 m y > 45 m/s), exigir confirmación en el siguiente fix
-            if (distMeters > 35.0 && impliedSpeedMps > 45.0)
+            // Filtro anti-rebote v2.0.0 (helicóptero + tierra, agnóstico al rol): techo 110 m/s (~396 km/h)
+            if (distMeters > ItdlConstants.AntiBounceMinConfirmRadiusMeters &&
+                impliedSpeedMps > ItdlConstants.AntiBounceMaxSpeedMps)
             {
-                if (_pendingLocalJump is { } pending &&
-                    CalculateHaversineMeters(pending.Lat, pending.Lon, latitude, longitude) <= 30.0)
+                if (_pendingLocalJump is { } pending)
                 {
-                    _pendingLocalJump = null;
+                    double confirmDt = Math.Max(0.5, (nowUtc - pending.Utc).TotalSeconds);
+                    double refSpeed = Math.Clamp(speedMps ?? 0.0, 0.0, ItdlConstants.AntiBounceMaxSpeedMps);
+                    double confirmRadius = Math.Max(
+                        ItdlConstants.AntiBounceMinConfirmRadiusMeters,
+                        refSpeed * confirmDt * ItdlConstants.AntiBounceContinuityFactor);
+
+                    if (CalculateHaversineMeters(pending.Lat, pending.Lon, latitude, longitude) <= confirmRadius)
+                    {
+                        _pendingLocalJump = null;
+                    }
+                    else
+                    {
+                        _pendingLocalJump = (latitude, longitude, nowUtc);
+                        return false;
+                    }
                 }
                 else
                 {
-                    _pendingLocalJump = (latitude, longitude);
+                    _pendingLocalJump = (latitude, longitude, nowUtc);
                     return false;
                 }
             }
@@ -308,6 +378,7 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             CallSignTrack = track.CallSignTrack ?? string.Empty,
             DescTrack = track.DescTrack ?? string.Empty,
             SenderIp = senderIp ?? string.Empty,
+            IdTacticoRemisor = track.IdTacticoRemitente.IsEmpty ? null : track.IdTacticoRemitente.ToByteArray(),
             IsLocal = false,
             ReceivedUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
@@ -353,6 +424,7 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             CallSignTrack = track.CallSignTrack ?? string.Empty,
             DescTrack = track.DescTrack ?? string.Empty,
             SenderIp = localIpHost ?? string.Empty,
+            IdTacticoRemisor = track.IdTacticoRemitente.IsEmpty ? null : track.IdTacticoRemitente.ToByteArray(),
             IsLocal = false,
             IsManual = true,
             IsTransmitted = false,
@@ -398,14 +470,23 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         }
     }
 
-    public async Task<IReadOnlyList<TrackHistoryEntity>> GetTrackTrailAsync(string idTacticoHex, int maxPoints = 150)
+    public async Task<IReadOnlyList<TrackHistoryEntity>> GetTrackTrailAsync(string idTacticoHex, int maxPoints = 0)
     {
         SQLiteAsyncConnection? conn = _connection;
-        if (conn is null || string.IsNullOrWhiteSpace(idTacticoHex) || maxPoints <= 0)
+        if (conn is null || string.IsNullOrWhiteSpace(idTacticoHex))
             return Array.Empty<TrackHistoryEntity>();
 
         try
         {
+            if (maxPoints <= 0)
+            {
+                return await conn.Table<TrackHistoryEntity>()
+                    .Where(t => t.IdTacticoHex == idTacticoHex)
+                    .OrderBy(t => t.Id)
+                    .ToListAsync()
+                    .ConfigureAwait(false);
+            }
+
             List<TrackHistoryEntity> points = await conn.Table<TrackHistoryEntity>()
                 .Where(t => t.IdTacticoHex == idTacticoHex)
                 .OrderByDescending(t => t.Id)
@@ -423,14 +504,23 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         }
     }
 
-    public async Task<IReadOnlyList<TrackHistoryEntity>> GetOwnRouteTrailAsync(int maxPoints = 500)
+    public async Task<IReadOnlyList<TrackHistoryEntity>> GetOwnRouteTrailAsync(int maxPoints = 0)
     {
         SQLiteAsyncConnection? conn = _connection;
-        if (conn is null || maxPoints <= 0)
+        if (conn is null)
             return Array.Empty<TrackHistoryEntity>();
 
         try
         {
+            if (maxPoints <= 0)
+            {
+                return await conn.Table<TrackHistoryEntity>()
+                    .Where(t => t.IsLocal)
+                    .OrderBy(t => t.Id)
+                    .ToListAsync()
+                    .ConfigureAwait(false);
+            }
+
             List<TrackHistoryEntity> points = await conn.Table<TrackHistoryEntity>()
                 .Where(t => t.IsLocal)
                 .OrderByDescending(t => t.Id)
@@ -472,6 +562,7 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             PoiClass = poi.PoiClass.ToByteArray(),
             PoiDescription = poi.PoiDescription ?? string.Empty,
             SenderIp = senderIp ?? string.Empty,
+            IdTacticoRemisor = poi.IdTacticoRemitente.IsEmpty ? null : poi.IdTacticoRemitente.ToByteArray(),
             IsManual = isManual,
             IsTransmitted = isTransmitted,
             UpdatedUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
@@ -530,6 +621,7 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
             AoiDescription = aoi.AoiDescription ?? string.Empty,
             AoiAreaType = aoi.AoiAreaType.ToByteArray(),
             SenderIp = senderIp ?? string.Empty,
+            IdTacticoRemisor = aoi.IdTacticoRemitente.IsEmpty ? null : aoi.IdTacticoRemitente.ToByteArray(),
             IsManual = isManual,
             IsTransmitted = isTransmitted,
             UpdatedUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()

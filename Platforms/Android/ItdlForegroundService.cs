@@ -23,6 +23,7 @@ public sealed class ItdlForegroundService : Service
     private PowerManager.WakeLock? _wakeLock;
 
     public static bool IsServiceRunning { get; private set; }
+    public static bool HasLocationForegroundType { get; private set; }
     public static event Action? TaskRemoved;
 
     public static bool PrepareStartStatus(string initialStatus)
@@ -59,21 +60,61 @@ public sealed class ItdlForegroundService : Service
         EnsureNotificationChannel(this);
         Notification notification = BuildNotification(this, status);
 
+        bool foregroundStarted;
         if (OperatingSystem.IsAndroidVersionAtLeast(29))
         {
             bool hasLocationPerm =
                 CheckSelfPermission(global::Android.Manifest.Permission.AccessFineLocation) == Permission.Granted ||
                 CheckSelfPermission(global::Android.Manifest.Permission.AccessCoarseLocation) == Permission.Granted;
 
-            ForegroundService fgsType = hasLocationPerm
-                ? (ForegroundService.TypeConnectedDevice | ForegroundService.TypeLocation)
-                : ForegroundService.TypeConnectedDevice;
-
-            StartForeground(NotificationId, notification, fgsType);
+            if (hasLocationPerm)
+            {
+                try
+                {
+                    StartForeground(
+                        NotificationId,
+                        notification,
+                        ForegroundService.TypeConnectedDevice | ForegroundService.TypeLocation);
+                    HasLocationForegroundType = true;
+                    foregroundStarted = true;
+                }
+                catch (ForegroundServiceStartNotAllowedException ex) when (OperatingSystem.IsAndroidVersionAtLeast(31))
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"[ItdlForegroundService] ForegroundServiceStartNotAllowedException con TypeLocation, fallback a TypeConnectedDevice: {ex.Message}");
+                    foregroundStarted = TryStartForegroundConnectedDeviceFallback(notification);
+                }
+                catch (Java.Lang.SecurityException ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"[ItdlForegroundService] SecurityException con TypeLocation, fallback a TypeConnectedDevice: {ex.Message}");
+                    foregroundStarted = TryStartForegroundConnectedDeviceFallback(notification);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"[ItdlForegroundService] Error con TypeLocation ({ex.GetType().Name}), fallback a TypeConnectedDevice: {ex.Message}");
+                    foregroundStarted = TryStartForegroundConnectedDeviceFallback(notification);
+                }
+            }
+            else
+            {
+                foregroundStarted = TryStartForegroundConnectedDeviceFallback(notification);
+            }
         }
         else
         {
             StartForeground(NotificationId, notification);
+            HasLocationForegroundType = true;
+            foregroundStarted = true;
+        }
+
+        if (!foregroundStarted)
+        {
+            IsServiceRunning = false;
+            HasLocationForegroundType = false;
+            StopSelf(startId);
+            return StartCommandResult.NotSticky;
         }
 
         AcquireWakeLock();
@@ -100,6 +141,7 @@ public sealed class ItdlForegroundService : Service
         }
 
         IsServiceRunning = false;
+        HasLocationForegroundType = false;
         ReleaseWakeLock();
 
         if (OperatingSystem.IsAndroidVersionAtLeast(24))
@@ -120,6 +162,7 @@ public sealed class ItdlForegroundService : Service
     public override void OnDestroy()
     {
         IsServiceRunning = false;
+        HasLocationForegroundType = false;
         ReleaseWakeLock();
 
         if (OperatingSystem.IsAndroidVersionAtLeast(24))
@@ -135,6 +178,84 @@ public sealed class ItdlForegroundService : Service
 
         System.Diagnostics.Debug.WriteLine("[ItdlForegroundService] Servicio detenido y recursos liberados.");
         base.OnDestroy();
+    }
+
+    public static void PromoteLocationTypeIfNeeded(Context context)
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(29) || !IsServiceRunning || HasLocationForegroundType)
+            return;
+
+        bool hasLocationPerm =
+            context.CheckSelfPermission(global::Android.Manifest.Permission.AccessFineLocation) == Permission.Granted ||
+            context.CheckSelfPermission(global::Android.Manifest.Permission.AccessCoarseLocation) == Permission.Granted;
+
+        if (!hasLocationPerm)
+            return;
+
+        try
+        {
+            string status;
+            lock (StatusLock)
+            {
+                status = string.IsNullOrWhiteSpace(_latestStatus)
+                    ? "Enlace táctico ITDL activo"
+                    : _latestStatus;
+            }
+
+            using var intent = new Intent(context, typeof(ItdlForegroundService));
+            intent.SetAction(ActionStart);
+            intent.PutExtra(ExtraStatus, status);
+            context.StartForegroundService(intent);
+        }
+        catch (ForegroundServiceStartNotAllowedException ex) when (OperatingSystem.IsAndroidVersionAtLeast(31))
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[ItdlForegroundService] ForegroundServiceStartNotAllowedException promoviendo TypeLocation: {ex.Message}");
+        }
+        catch (Java.Lang.SecurityException ex)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[ItdlForegroundService] SecurityException promoviendo TypeLocation: {ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[ItdlForegroundService] Error promoviendo TypeLocation: {ex.Message}");
+        }
+    }
+
+    private bool TryStartForegroundConnectedDeviceFallback(Notification notification)
+    {
+        HasLocationForegroundType = false;
+
+        if (!OperatingSystem.IsAndroidVersionAtLeast(29))
+        {
+            StartForeground(NotificationId, notification);
+            return true;
+        }
+
+        try
+        {
+            StartForeground(NotificationId, notification, ForegroundService.TypeConnectedDevice);
+            return true;
+        }
+        catch (ForegroundServiceStartNotAllowedException ex) when (OperatingSystem.IsAndroidVersionAtLeast(31))
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[ItdlForegroundService] ForegroundServiceStartNotAllowedException en fallback TypeConnectedDevice: {ex.Message}");
+            return false;
+        }
+        catch (Java.Lang.SecurityException ex)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[ItdlForegroundService] SecurityException en fallback TypeConnectedDevice: {ex.Message}");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[ItdlForegroundService] Error en fallback TypeConnectedDevice: {ex.Message}");
+            return false;
+        }
     }
 
     public static void UpdateNotification(Context context, string statusText)

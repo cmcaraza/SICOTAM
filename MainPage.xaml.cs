@@ -14,10 +14,6 @@ public partial class MainPage : ContentPage
 {
     private readonly MainViewModel _viewModel;
     private readonly TacticalMapLayerManager _layerManager = new();
-    private double _lastGpsSpeedMps;
-    private double _lastCompassHeading = double.NaN;
-    private DateTime _lastCompassUpdateUtc = DateTime.MinValue;
-    private bool _compassAttached;
     private ILayer? _osmLayer;
     private ILayer? _offlineTileLayer;
     private SqliteMbTilesTileSource? _activeMbTilesSource;
@@ -136,7 +132,6 @@ public partial class MainPage : ContentPage
         _viewModel.OfflineMapsVm.VectorLayersChanged += OnVectorLayersChanged;
         _viewModel.OfflineMapsVm.CenterOnVectorLayerRequested += OnCenterOnVectorLayerRequested;
         _viewModel.CopVm.OwnTrailChanged += OnOwnTrailChanged;
-        StartCompassHeading();
         _eventsAttached = true;
     }
 
@@ -159,7 +154,6 @@ public partial class MainPage : ContentPage
         _viewModel.OfflineMapsVm.VectorLayersChanged -= OnVectorLayersChanged;
         _viewModel.OfflineMapsVm.CenterOnVectorLayerRequested -= OnCenterOnVectorLayerRequested;
         _viewModel.CopVm.OwnTrailChanged -= OnOwnTrailChanged;
-        StopCompassHeading();
 
         _eventsAttached = false;
     }
@@ -312,8 +306,7 @@ public partial class MainPage : ContentPage
 
     private void OnPositionReceived(object? sender, GpsPosition position)
     {
-        var (lat, lon, _, speedMps, _, _) = position;
-        _lastGpsSpeedMps = speedMps ?? 0.0;
+        var (lat, lon, _, _, _, _) = position;
 
         MainThread.BeginInvokeOnMainThread(() =>
         {
@@ -324,74 +317,6 @@ public partial class MainPage : ContentPage
                 _primerCentrado = false;
             }
         });
-    }
-
-    private void StartCompassHeading()
-    {
-        if (_compassAttached || !Compass.Default.IsSupported)
-            return;
-
-        try
-        {
-            Compass.Default.ReadingChanged += OnCompassReadingChanged;
-            if (!Compass.Default.IsMonitoring)
-            {
-                Compass.Default.Start(SensorSpeed.UI, applyLowPassFilter: true);
-            }
-            _compassAttached = true;
-        }
-        catch
-        {
-        }
-    }
-
-    private void StopCompassHeading()
-    {
-        if (!_compassAttached)
-            return;
-
-        try
-        {
-            Compass.Default.ReadingChanged -= OnCompassReadingChanged;
-            if (Compass.Default.IsMonitoring)
-            {
-                Compass.Default.Stop();
-            }
-        }
-        catch
-        {
-        }
-        finally
-        {
-            _compassAttached = false;
-        }
-    }
-
-    private void OnCompassReadingChanged(object? sender, CompassChangedEventArgs e)
-    {
-        // Si vas en vehículo o paso rápido, manda el rumbo real del GPS/Harris
-        if (_lastGpsSpeedMps >= 1.2)
-            return;
-
-        double heading = e.Reading.HeadingMagneticNorth;
-        if (double.IsNaN(heading) || double.IsInfinity(heading))
-            return;
-
-        DateTime now = DateTime.UtcNow;
-        if ((now - _lastCompassUpdateUtc).TotalMilliseconds < 250)
-            return;
-
-        if (!double.IsNaN(_lastCompassHeading))
-        {
-            double diff = Math.Abs(heading - _lastCompassHeading);
-            if (diff > 180.0) diff = 360.0 - diff;
-            if (diff < 5.0)
-                return;
-        }
-
-        _lastCompassHeading = heading;
-        _lastCompassUpdateUtc = now;
-        _viewModel.CopVm.UpdateOwnHeading((float)heading);
     }
 
     private void OnBaseMapChanged(OfflineMapInfo? activeMap, bool isOsmEnabled)

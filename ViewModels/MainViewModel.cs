@@ -250,12 +250,12 @@ public sealed partial class MainViewModel : ObservableObject
                 }
             }
 
-            await _itdlController.StartAsync();
-            await _harrisNmeaListener.StartAsync();
-
             _bftService.SetGpsSource(SelectedGpsSource == "External");
             _bftService.StartSession();
             await MapVm.StartTrackingAsync();
+
+            await _itdlController.StartAsync();
+            await _harrisNmeaListener.StartAsync();
 
             RefreshMissionSummary();
             SyncBftUiState();
@@ -299,6 +299,9 @@ public sealed partial class MainViewModel : ObservableObject
             _logService.Log("ENLACE", $"Modo seleccionado: {mode}");
         }
     }
+
+    [RelayCommand]
+    private Task OpenSettingsAsync() => _navigationService.NavigateToSettingsPageAsync();
 
     [RelayCommand]
     private async Task SelectGpsSourceAsync(string? source)
@@ -544,7 +547,8 @@ public sealed partial class MainViewModel : ObservableObject
             altMeters,
             speedMps,
             courseDeg,
-            MapVm.IsUsingExternalGps);
+            MapVm.IsUsingExternalGps,
+            position.AccuracyMeters);
 
         _ = PersistOwnPointAndRefreshTrailAsync(
             ownId,
@@ -552,7 +556,8 @@ public sealed partial class MainViewModel : ObservableObject
             lat,
             lon,
             altMeters ?? 0.0,
-            position.AccuracyMeters);
+            position.AccuracyMeters,
+            speedMps);
     }
 
     private async Task PersistOwnPointAndRefreshTrailAsync(
@@ -561,7 +566,8 @@ public sealed partial class MainViewModel : ObservableObject
         double latitude,
         double longitude,
         double altitudeMeters,
-        double? accuracyMeters)
+        double? accuracyMeters,
+        double? speedMps)
     {
         bool saved = await _missionDb.SaveLocalPositionIfMovedAsync(
             ownId,
@@ -569,7 +575,8 @@ public sealed partial class MainViewModel : ObservableObject
             latitude,
             longitude,
             altitudeMeters,
-            accuracyMeters).ConfigureAwait(false);
+            accuracyMeters,
+            speedMps).ConfigureAwait(false);
 
         if (saved)
         {

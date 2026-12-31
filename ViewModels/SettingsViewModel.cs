@@ -2,6 +2,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SICOTAM.Persistence.Catalogs;
+using SICOTAM.Protocol;
 using SICOTAM.Services;
 using System.Collections.ObjectModel;
 using System.Xml;
@@ -54,6 +55,9 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     private string _heartbeatIntervalText = string.Empty;
+
+    [ObservableProperty]
+    private string _presenceTimeoutText = string.Empty;
 
     [ObservableProperty]
     private string _harrisNmeaPortText = string.Empty;
@@ -224,6 +228,13 @@ public sealed partial class SettingsViewModel : ObservableObject
             return;
         }
 
+        if (!int.TryParse(PresenceTimeoutText?.Trim(), out int presenceTimeoutSec))
+        {
+            HasError = true;
+            StatusMessage = "El timeout de presencia debe ser un número entero válido en segundos.";
+            return;
+        }
+
         if (!int.TryParse(HarrisNmeaPortText?.Trim(), out int harrisNmeaPort))
         {
             HasError = true;
@@ -236,6 +247,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 port,
                 ttl,
                 heartbeatMs,
+                presenceTimeoutSec,
                 harrisNmeaPort,
                 out string errorMessage))
         {
@@ -246,7 +258,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         IsNetworkEditingEnabled = false;
         HasError = false;
-        StatusMessage = $"Configuración guardada (ITDL :{port} | Harris NMEA :{harrisNmeaPort}).";
+        StatusMessage = $"Configuración guardada (ITDL :{port} | Timeout {presenceTimeoutSec} s | Harris NMEA :{harrisNmeaPort}).";
     }
 
     [RelayCommand(CanExecute = nameof(IsNetworkEditingEnabled))]
@@ -255,7 +267,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         _networkSettings.ResetToDefaults();
         IsNetworkEditingEnabled = false;
         HasError = false;
-        StatusMessage = "Valores restaurados a fábrica (239.168.20.2:5005 | TTL 32 | HB 1000 ms | NMEA :10011).";
+        StatusMessage =
+            $"Valores restaurados a fábrica ({ItdlConstants.DefaultMulticastAddress}:{ItdlConstants.DefaultRfPort} | TTL {ItdlConstants.DefaultMulticastTtl} | HB {ItdlConstants.DefaultHeartbeatIntervalMs} ms | Timeout {ItdlConstants.DefaultPresenceTimeoutSeconds} s | NMEA :{ItdlConstants.DefaultHarrisNmeaPort}).";
     }
 
     private bool CanAddCatalogItem() =>
@@ -296,6 +309,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         PortText = opt.Port.ToString();
         TtlText = opt.MulticastTtl.ToString();
         HeartbeatIntervalText = opt.HeartbeatIntervalMs.ToString();
+        PresenceTimeoutText = opt.PresenceTimeoutSeconds.ToString();
         HarrisNmeaPortText = opt.HarrisNmeaPort.ToString();
     }
 

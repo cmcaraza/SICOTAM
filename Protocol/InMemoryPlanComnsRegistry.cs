@@ -6,7 +6,9 @@ namespace SICOTAM.Protocol;
 public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
 {
     private sealed record PlanSnapshot(
-        Dictionary<string, TacticalNode> NodesByIp,
+        Dictionary<string, TacticalNode> NodesByIpHost,
+        Dictionary<string, TacticalNode> NodesByIpWan,
+        Dictionary<string, TacticalNode> NodesByIdTacticoHex,
         Dictionary<string, TacticalNode> NodesByNameCpa,
         Dictionary<string, TacticalNode> NodesByIpRadio,
         string Folio,
@@ -17,11 +19,11 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
 
     public event Action<int>? PlanUpdated;
 
-    public bool IsPlanLoaded => Volatile.Read(ref _snapshot).NodesByIp.Count > 0;
+    public bool IsPlanLoaded => Volatile.Read(ref _snapshot).NodesByIpHost.Count > 0;
     public string ActiveFolio => Volatile.Read(ref _snapshot).Folio;
     public string ActiveAlgorithm => Volatile.Read(ref _snapshot).Algorithm;
     public string ActivePlanFileName => Volatile.Read(ref _snapshot).FileName;
-    public int NodeCount => Volatile.Read(ref _snapshot).NodesByIp.Count;
+    public int NodeCount => Volatile.Read(ref _snapshot).NodesByIpHost.Count;
 
     public bool LoadNodes(IEnumerable<TacticalNode> nodes) =>
         CommitNodes(nodes, string.Empty, string.Empty, string.Empty);
@@ -54,7 +56,10 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
         if (nodes is null)
             return false;
 
-        var nextByIp = new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase);
+        // Tres índices aislados por doctrina v2.0.0: RF (ip_host), WAN (ip_wan) e id_tactico (O(1))
+        var nextByIpHost = new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase);
+        var nextByIpWan = new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase);
+        var nextByIdTacticoHex = new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase);
         var nextByNameCpa = new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase);
         var nextByIpRadio = new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase);
 
@@ -63,7 +68,13 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
             if (string.IsNullOrWhiteSpace(node.IpHost))
                 continue;
 
-            nextByIp.TryAdd(node.IpHost.Trim(), node);
+            nextByIpHost.TryAdd(node.IpHost.Trim(), node);
+
+            if (!string.IsNullOrWhiteSpace(node.IpWan))
+                nextByIpWan.TryAdd(node.IpWan.Trim(), node);
+
+            if (node.IdTactico is { Length: > 0 })
+                nextByIdTacticoHex.TryAdd(Convert.ToHexString(node.IdTactico), node);
 
             if (!string.IsNullOrWhiteSpace(node.NameCpa))
                 nextByNameCpa.TryAdd(node.NameCpa.Trim(), node);
@@ -72,11 +83,13 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
                 nextByIpRadio.TryAdd(node.IpRadio.Trim(), node);
         }
 
-        if (nextByIp.Count == 0)
+        if (nextByIpHost.Count == 0)
             return false;
 
         var nextSnapshot = new PlanSnapshot(
-            nextByIp,
+            nextByIpHost,
+            nextByIpWan,
+            nextByIdTacticoHex,
             nextByNameCpa,
             nextByIpRadio,
             folio,
@@ -85,16 +98,16 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
 
         PlanSnapshot previous = Interlocked.Exchange(ref _snapshot, nextSnapshot);
         ZeroizeSnapshot(previous);
-        PlanUpdated?.Invoke(nextByIp.Count);
+        PlanUpdated?.Invoke(nextByIpHost.Count);
         return true;
     }
 
     public IReadOnlyCollection<TacticalNode> GetAllNodes() =>
-        Volatile.Read(ref _snapshot).NodesByIp.Values.ToArray();
+        Volatile.Read(ref _snapshot).NodesByIpHost.Values.ToArray();
 
     public byte[]? GetActiveMissionKey()
     {
-        foreach (var node in Volatile.Read(ref _snapshot).NodesByIp.Values)
+        foreach (var node in Volatile.Read(ref _snapshot).NodesByIpHost.Values)
         {
             if (node.MissionKey is { Length: ItdlConstants.KeySizeBytes })
                 return node.MissionKey;
@@ -103,33 +116,79 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
         return null;
     }
 
-    public byte[]? GetMissionKeyForIp(string ipHost)
+    // ==================== MAPA 1: RF (ip_host) ====================
+
+    public TacticalNode? GetNodeByIpHost(string ipHost)
     {
         if (string.IsNullOrWhiteSpace(ipHost))
             return null;
 
-        return Volatile.Read(ref _snapshot).NodesByIp.TryGetValue(ipHost.Trim(), out var node)
-            ? node.MissionKey
+        return Volatile.Read(ref _snapshot).NodesByIpHost.TryGetValue(ipHost.Trim(), out var node)
+            ? node
             : null;
     }
 
-    public byte[]? GetP2pKeyForIp(string ipHost)
+    public byte[]? GetMissionKeyForIp(string ipHost) =>
+        GetNodeByIpHost(ipHost)?.MissionKey;
+
+    public byte[]? GetP2pKeyForIp(string ipHost) =>
+        GetNodeByIpHost(ipHost)?.P2pKey;
+
+    public byte[]? GetIdTacticoForIp(string ipHost) =>
+        GetNodeByIpHost(ipHost)?.IdTactico;
+
+    // ==================== MAPA 2: WAN (ip_wan) ====================
+
+    public TacticalNode? GetNodeByIpWan(string ipWan)
     {
-        if (string.IsNullOrWhiteSpace(ipHost))
+        if (string.IsNullOrWhiteSpace(ipWan))
             return null;
 
-        return Volatile.Read(ref _snapshot).NodesByIp.TryGetValue(ipHost.Trim(), out var node)
-            ? node.P2pKey
+        return Volatile.Read(ref _snapshot).NodesByIpWan.TryGetValue(ipWan.Trim(), out var node)
+            ? node
             : null;
     }
 
-    public byte[]? GetIdTacticoForIp(string ipHost)
+    public byte[]? GetMissionKeyForWanIp(string ipWan) =>
+        GetNodeByIpWan(ipWan)?.MissionKey;
+
+    public byte[]? GetIdTacticoForWanIp(string ipWan) =>
+        GetNodeByIpWan(ipWan)?.IdTactico;
+
+    public TacticalNode? GetWanHubNode(int hubIndex)
     {
-        if (string.IsNullOrWhiteSpace(ipHost))
+        string suffix = hubIndex == 2 ? "WAN_HUB_2" : "WAN_HUB_1";
+        foreach (var node in Volatile.Read(ref _snapshot).NodesByIpWan.Values)
+        {
+            if (string.IsNullOrWhiteSpace(node.ModoComns))
+                continue;
+
+            string mode = node.ModoComns.Trim().ToUpperInvariant();
+            if (mode == suffix || mode.EndsWith($"/{suffix}", StringComparison.Ordinal))
+                return node;
+        }
+
+        return null;
+    }
+
+    // ==================== MAPA 3: id_tactico (O(1)) ====================
+
+    public TacticalNode? GetNodeByIdTactico(ReadOnlySpan<byte> idTactico)
+    {
+        if (idTactico.IsEmpty)
             return null;
 
-        return Volatile.Read(ref _snapshot).NodesByIp.TryGetValue(ipHost.Trim(), out var node)
-            ? node.IdTactico
+        string idHex = Convert.ToHexString(idTactico);
+        return GetNodeByIdTacticoHex(idHex);
+    }
+
+    public TacticalNode? GetNodeByIdTacticoHex(string idTacticoHex)
+    {
+        if (string.IsNullOrWhiteSpace(idTacticoHex))
+            return null;
+
+        return Volatile.Read(ref _snapshot).NodesByIdTacticoHex.TryGetValue(idTacticoHex.Trim(), out var node)
+            ? node
             : null;
     }
 
@@ -138,14 +197,10 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
         if (idTactico.IsEmpty)
             return "DESCONOCIDO";
 
-        foreach (var node in Volatile.Read(ref _snapshot).NodesByIp.Values)
-        {
-            if (node.IdTactico.AsSpan().SequenceEqual(idTactico))
-                return node.NameCpa;
-        }
-
-        return "DESCONOCIDO";
+        return GetNodeByIdTactico(idTactico)?.NameCpa ?? "DESCONOCIDO";
     }
+
+    // ==================== ÍNDICES AUXILIARES HARRIS / CPA ====================
 
     public TacticalNode? GetNodeByNameCpa(string nameCpa)
     {
@@ -179,6 +234,8 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
         new(new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase),
             new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase),
             new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase),
+            new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase),
+            new Dictionary<string, TacticalNode>(StringComparer.OrdinalIgnoreCase),
             string.Empty,
             string.Empty,
             string.Empty);
@@ -186,7 +243,7 @@ public sealed class InMemoryPlanComnsRegistry : IPlanComnsRegistry
     private static void ZeroizeSnapshot(PlanSnapshot snapshot)
     {
         var clearedBuffers = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
-        foreach (var node in snapshot.NodesByIp.Values)
+        foreach (var node in snapshot.NodesByIpHost.Values)
         {
             if (node.MissionKey is { Length: > 0 } mk && clearedBuffers.Add(mk))
                 CryptographicOperations.ZeroMemory(mk);

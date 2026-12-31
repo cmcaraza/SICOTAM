@@ -4,6 +4,7 @@ using Mapsui.Nts;
 using Mapsui.Projections;
 using Mapsui.Styles;
 using SICOTAM.Models;
+using SICOTAM.Protocol;
 using MapBrush = Mapsui.Styles.Brush;
 using MapColor = Mapsui.Styles.Color;
 using NtsCoordinate = NetTopologySuite.Geometries.Coordinate;
@@ -231,11 +232,12 @@ public sealed class TacticalMapLayerManager
             return;
         }
 
-        var coords = new NtsCoordinate[points.Count];
-        for (int i = 0; i < points.Count; i++)
+        NtsCoordinate[] coords = BuildSimplifiedMercatorTrail(points);
+        if (coords.Length < 2)
         {
-            var (x, y) = SphericalMercator.FromLonLat(points[i].Lon, points[i].Lat);
-            coords[i] = new NtsCoordinate(x, y);
+            TrailsLayer.Features = Array.Empty<IFeature>();
+            TrailsLayer.DataHasChanged();
+            return;
         }
 
         var trailFeature = new GeometryFeature(new NtsLineString(coords));
@@ -254,11 +256,12 @@ public sealed class TacticalMapLayerManager
             return;
         }
 
-        var coords = new NtsCoordinate[points.Count];
-        for (int i = 0; i < points.Count; i++)
+        NtsCoordinate[] coords = BuildSimplifiedMercatorTrail(points);
+        if (coords.Length < 2)
         {
-            var (x, y) = SphericalMercator.FromLonLat(points[i].Lon, points[i].Lat);
-            coords[i] = new NtsCoordinate(x, y);
+            OwnTrailLayer.Features = Array.Empty<IFeature>();
+            OwnTrailLayer.DataHasChanged();
+            return;
         }
 
         var trailFeature = new GeometryFeature(new NtsLineString(coords));
@@ -266,6 +269,99 @@ public sealed class TacticalMapLayerManager
 
         OwnTrailLayer.Features = [trailFeature];
         OwnTrailLayer.DataHasChanged();
+    }
+
+    private static NtsCoordinate[] BuildSimplifiedMercatorTrail(IReadOnlyList<(double Lon, double Lat)> points)
+    {
+        var raw = new NtsCoordinate[points.Count];
+        for (int i = 0; i < points.Count; i++)
+        {
+            var (x, y) = SphericalMercator.FromLonLat(points[i].Lon, points[i].Lat);
+            raw[i] = new NtsCoordinate(x, y);
+        }
+
+        return SimplifyDouglasPeucker(raw, ItdlConstants.TrailSimplificationToleranceMeters);
+    }
+
+    /// <summary>
+    /// Simplificación iterativa Ramer-Douglas-Peucker en memoria (metros Mercator)
+    /// para renderizar recorridos completos de misión sin degradar el mapa ni alterar la BD.
+    /// </summary>
+    private static NtsCoordinate[] SimplifyDouglasPeucker(NtsCoordinate[] coords, double toleranceMeters)
+    {
+        int n = coords.Length;
+        if (n <= 2 || toleranceMeters <= 0.0)
+            return coords;
+
+        double toleranceSq = toleranceMeters * toleranceMeters;
+        var keep = new bool[n];
+        keep[0] = true;
+        keep[n - 1] = true;
+
+        var stack = new Stack<(int Start, int End)>();
+        stack.Push((0, n - 1));
+
+        while (stack.Count > 0)
+        {
+            var (start, end) = stack.Pop();
+            if (end - start <= 1)
+                continue;
+
+            double maxDistSq = -1.0;
+            int maxIndex = -1;
+
+            NtsCoordinate a = coords[start];
+            NtsCoordinate b = coords[end];
+
+            for (int i = start + 1; i < end; i++)
+            {
+                double distSq = PerpendicularDistanceSquared(coords[i], a, b);
+                if (distSq > maxDistSq)
+                {
+                    maxDistSq = distSq;
+                    maxIndex = i;
+                }
+            }
+
+            if (maxIndex > start && maxDistSq > toleranceSq)
+            {
+                keep[maxIndex] = true;
+                stack.Push((start, maxIndex));
+                stack.Push((maxIndex, end));
+            }
+        }
+
+        var simplified = new List<NtsCoordinate>(n);
+        for (int i = 0; i < n; i++)
+        {
+            if (keep[i])
+                simplified.Add(coords[i]);
+        }
+
+        return simplified.ToArray();
+    }
+
+    private static double PerpendicularDistanceSquared(NtsCoordinate p, NtsCoordinate a, NtsCoordinate b)
+    {
+        double dx = b.X - a.X;
+        double dy = b.Y - a.Y;
+        double lenSq = (dx * dx) + (dy * dy);
+
+        if (lenSq <= 1e-9)
+        {
+            double px = p.X - a.X;
+            double py = p.Y - a.Y;
+            return (px * px) + (py * py);
+        }
+
+        double t = (((p.X - a.X) * dx) + ((p.Y - a.Y) * dy)) / lenSq;
+        t = Math.Clamp(t, 0.0, 1.0);
+
+        double projX = a.X + (t * dx);
+        double projY = a.Y + (t * dy);
+        double diffX = p.X - projX;
+        double diffY = p.Y - projY;
+        return (diffX * diffX) + (diffY * diffY);
     }
 
 
