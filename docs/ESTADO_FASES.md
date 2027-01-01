@@ -5,12 +5,14 @@ Checkpoint local del repositorio **SIMEDT** para continuidad entre sesiones y co
 ---
 
 ## Estado Actual
-- **Rama integradora:** `simedt_v2.0.0` (Fase 0 cerrada en `79a074c` + `sicotam_v1.0.0_GPSyBFT` + Fase 2 integrada en `b36215c`)
-- **Subrama de fase:** `simedt_v2.0.0_fase4`
-- **Fase en curso:** Fase 4 (`simedt-wan-cot-ux`) — **Código completo (MB 4.1 – MB 4.7)**; compilación verificada en Visual Studio (**0 errores**) y pruebas locales en **Motorola G56** aprobadas (detección Tailscale `tun0`/`tun1` `100.78.206.110`, conmutación atómica a Solo WAN `:5006` deteniendo `:10011`, POI rápido `PRIORIDAD 1`, ciclo BFT, alerta COT `> 20 s` sin failover automático y recuperación de túnel).
-- **Compuertas diferidas (dependen de Ubuntu / campo):**
+- **Rama integradora:** `simedt_v2.0.0` (Fase 0 cerrada en `79a074c` + `sicotam_v1.0.0_GPSyBFT` + Fase 2 integrada en `b36215c` + Fase 4 integrada en `5366cba`)
+- **Subrama de fase:** `simedt_v2.0.0_fase5`
+- **Fase en curso:** Fase 5 (`gateway-rf-wan-release`, lado SIMEDT) — **Código completo (MB 5.1 – MB 5.5)**; compilación verificada en Visual Studio (**0 errores**).
+- **Compuertas y cierres diferidos (dependen de pruebas locales G56, Fase 6 SIMEDT, Fases 1/3/5 ITZAMNÁ y radios Harris):**
+  - Validación local en **Motorola G56** del modo `RF + WAN` (relevo, degradación parcial, GPS Externo/NMEA `:10011`, BFT, chat sin duplicados y consolidación de `LOG`).
   - Compuerta RF cruzada Fase 2 contra **ITZAMNÁ** (`:5005` y factor de radio AOI `CÍRCULO`).
-  - **Compuerta Solo WAN Fase 4 pendiente:** prueba WAN cruzada contra **ITZAMNÁ COT Hub** (`100.88.181.120:5006` + Fan-Out) hasta completar Fase 1 y Fase 3 en Ubuntu.
+  - Compuerta Solo WAN Fase 4 contra **ITZAMNÁ COT Hub** (`100.88.181.120:5006` + Fan-Out).
+  - Compuerta física Pasarela `RF ↔ WAN` Fase 5 (dos nodos + COT Hub + radios Harris), cierre del **ICD oficial ITDL v2.0.0**, fusión a `main` y `git tag -a v2.0.0`.
 
 ---
 
@@ -19,38 +21,27 @@ Checkpoint local del repositorio **SIMEDT** para continuidad entre sesiones y co
 | Fase | Nombre corto | Estado | Notas / Checkpoint |
 | :--- | :--- | :--- | :--- |
 | **Fase 0** | `proto-contrato-v2` | **Cerrada e integrada (`79a074c`)** | Contrato `Protocol/itzamnaMessages.proto` (`Grpc.Tools`) y `Resources/Raw/plan_comns_v2_lab.csv` (`MauiAsset`) compilados con 0 errores e integrados en `simedt_v2.0.0` junto con `sicotam_v1.0.0_GPSyBFT` (`OwnPositionBftService`). |
-| **Fase 2** | `simedt-rf-core-fixes` | **Integrada en `simedt_v2.0.0` (Compuerta RF pendiente)** | MB 2.1 – MB 2.11 compilados con **0 errores** en Visual Studio y validados en **Motorola G56**: constantes centrales (`ItdlConstants`), timeout presencia `40 s` (`5–300 s`, `>= 3 × HB`) en `Preferences`/`SettingsPage` con ajustes en caliente desde `ENLACE`, CSV 9 columnas, 3 índices aislados en RAM (`ipHost`, `ipWan`, `id_tactico`), `NodeStatusFlag` base, `ActiveNodeState` con barrido `1 s`, `IdTacticoRemitente` en TX/BD, FGS `TypeLocation`, GNSS `<= 20 m`, filtro helicóptero `110 m/s`, rutas completas + *Douglas-Peucker*, flecha estable (`0.8`/`1.5 m/s`), `VER HISTORIAL` (+30) y `BFT ON/OFF/BLOQ`. |
-| **Fase 4** | `simedt-wan-cot-ux` | **Código completo (Compilación VS 0 errores y prueba local G56 aprobada — Compuerta WAN contra ITZAMNÁ COT pendiente)** | **MB 4.1 – MB 4.7 validados en Visual Studio (0 errores) y Motorola G56** (detección Tailscale `tun0`/`tun1` `100.78.206.110`, conmutación atómica a Solo WAN `:5006` deteniendo `:10011`, POI rápido `PRIORIDAD 1`, ciclo BFT, alerta COT `> 20 s` sin failover automático y recuperación de túnel). **MB 4.1:** `IWanNetworkMonitorService`, `NoOpWanNetworkMonitorService`, `AndroidWanNetworkMonitorService` (`TRANSPORT_VPN` sin `NET_CAPABILITY_NOT_VPN`, CGNAT `100.64.0.0/10` en `tun0`/`tun1`, `CONNECT_VPN`/`DISCONNECT_VPN` con `try/catch` y respaldo `TryOpenTailscaleApp()`). **MB 4.2:** `<queries>` para `com.tailscale.ipn` en `AndroidManifest.xml`, `ItdlLinkMode`/`WanPort` (`5006`) en `ItdlNetworkOptions`, `UdpWanUnicastTransport` (`IPAddress.Any:5006` con `ReuseAddress`, sin `BindSocket` Wi-Fi, retargeting COT en caliente). **MB 4.3:** `WanPort` persistido y validado contra colisión con `:5005` y `:10011`. **MB 4.4:** `Puerto WAN (UDP)` en `SettingsPage` + `ItdlDataLinkController` dual `Solo RF`/`Solo WAN` (reinicio atómico, Mapa 1/Mapa 2 aislados, `NODE_STATUS_ONLINE\|NODE_STATUS_WAN` sin `RF`, watchdog COT `> 20 s` solo alerta sin failover automático, anti-eco estricto por `id_tactico`). **MB 4.5:** DI en `MauiProgram`, BFT compatible con `LocalIdTactico` en WAN, `MainViewModel` con `Solo RF ↔ Solo WAN` (detiene `:10011` y fuerza GPS Interno en Solo WAN), botones 1-toque `COT PRINCIPAL`/`COT SECUNDARIO` desde `GetWanHubNode(1\|2)` y controles Tailscale. **MB 4.6–4.7:** Insignias NetSA `[RF] [WAN] [HUB] [GW] [BFT]` en lista ONLINE, barra de 6 atajos rápidos en `CHAT`, `CONFIRMAR RX` (`CONFIRMO RX: <Título>`) y autor real (`REMITENTE:` vía Mapa 3) en Fichas Tácticas, botón rápido `+ POI` (`DISTINTIVO_yyMMdd_HHmmss` UTC máx. 50 chars, `"PRIORIDAD 1"`, solo guardado local OPSEC sin TX automático ni edición) en Ficha `MI POSICIÓN` y panel `GPS`. **Pendiente:** compuerta WAN cruzada contra ITZAMNÁ COT (`100.88.181.120:5006` + Fan-Out) tras completar Fase 1 y Fase 3 en Ubuntu. |
-| **Fase 5** | `gateway-rf-wan-release` | Pendiente | Pasarela `RF + WAN`, caché IV 12 B, bit `GATEWAY`, alerta doble pasarela, ICD y `git tag v2.0.0`. |
+| **Fase 2** | `simedt-rf-core-fixes` | **Integrada en `simedt_v2.0.0` (`b36215c`, Compuerta RF pendiente)** | MB 2.1 – MB 2.11 compilados con **0 errores** en Visual Studio y validados en **Motorola G56**: constantes centrales (`ItdlConstants`), timeout presencia `40 s` (`5–300 s`, `>= 3 × HB`) en `Preferences`/`SettingsPage` con ajustes en caliente desde `ENLACE`, CSV 9 columnas, 3 índices aislados en RAM (`ipHost`, `ipWan`, `id_tactico`), `NodeStatusFlag` base, `ActiveNodeState` con barrido `1 s`, `IdTacticoRemitente` en TX/BD, FGS `TypeLocation`, GNSS `<= 20 m`, filtro helicóptero `110 m/s`, rutas completas + *Douglas-Peucker*, flecha estable (`0.8`/`1.5 m/s`), `VER HISTORIAL` (+30) y `BFT ON/OFF/BLOQ`. |
+| **Fase 4** | `simedt-wan-cot-ux` | **Integrada en `simedt_v2.0.0` (`5366cba`, Compuerta WAN contra ITZAMNÁ COT pendiente)** | MB 4.1 – MB 4.7 compilados con **0 errores** en Visual Studio y aprobados en **Motorola G56** (`tun0`/`tun1` `100.78.206.110`, conmutación atómica a Solo WAN `:5006` deteniendo `:10011`, selector 1-toque `COT PRINCIPAL`/`COT SECUNDARIO`, atajos de chat, POI rápido `PRIORIDAD 1`, ciclo BFT, alerta COT `> 20 s` sin failover automático y NetSA `[RF] [WAN] [HUB] [GW] [BFT]`). |
+| **Fase 5** | `gateway-rf-wan-release` | **Código SIMEDT completo (Compilación VS 0 errores — Compuerta física `RF ↔ WAN`, ICD y tag `v2.0.0` diferidos)** | **MB 5.1 – MB 5.5 compilados con 0 errores en Visual Studio.** **MB 5.1:** `ItdlLinkMode.RfWan`, `IvDeduplicationCache` (clave por valor `readonly record struct IvKey(ulong High, uint Low)` de 12 B, reloj monotónico `Environment.TickCount64`, TTL `10 s`, cota defensiva `4096`), propiedades/evento de pasarela y doble pasarela en `IItdlController`. **MB 5.2:** `ItdlDataLinkController` con arranque/parada independientes por dominio (`:5005` RF + `:5006` WAN) y resiliencia ante caídas parciales, verificación de identidad coherente Mapa 1/Mapa 2 (*fail-closed*) y relevo en emergencia para cualquier nodo con `ip_host` e `ip_wan` en CSV, `NODE_STATUS_GATEWAY` solo cuando `IsRfRunning && IsWanRunning`, TX dual sin duplicados con pre-registro de IV, puenteo `RF ↔ WAN` raw byte-a-byte (*Split Horizon* estricto + AES-256-GCM/AAD + Mapas 1/2/3 + retrocompatibilidad `id_tactico_remitente` vacío en Track/POI/AOI), watchdog COT activo en `RfWan` y detección de **Doble Pasarela RF** (`totalRfGateways >= 2` en `RF+WAN` y `Solo RF`, auto-limpieza `< 2`, log `GW-ALERT` solo en transiciones, sin failover automático). **MB 5.3:** etiqueta `RF+WAN (GW/SOLO RF/SOLO WAN)` en `OwnPositionBftService` y eliminación del log duplicado `[WAN]/[ITDL]` en `LogViewModel`. **MB 5.4 – MB 5.5:** `MainViewModel` y `MainPage.xaml` con activación `RF+WAN` manteniendo NMEA `:10011` y GPS Externo disponibles (BFT bloqueado solo con GPS Externo), rotación de plan dual, badge ámbar `RF+WAN`, detalle dual RF/WAN en `ENLACE` y banners apilados de Doble Pasarela RF + COT en HUD y `ENLACE`. |
 | **Fase 6** | `tactical-edit-upsert` | Pendiente | Edición / Update táctico conservando `id_tactico` (bloqueo estricto a `IsOwnUnit` y trazas amigas). |
 
 ---
 
-## Archivos Tocados en Fase 4 (`simedt_v2.0.0_fase4`)
-- `Services/IWanNetworkMonitorService.cs` *(nuevo)*
-- `Services/NoOpWanNetworkMonitorService.cs` *(nuevo)*
-- `Platforms/Android/AndroidWanNetworkMonitorService.cs` *(nuevo)*
-- `Platforms/Android/AndroidManifest.xml`
+## Archivos Tocados en Fase 5 (`simedt_v2.0.0_fase5`)
 - `Protocol/ItdlNetworkOptions.cs`
-- `Protocol/UdpWanUnicastTransport.cs` *(nuevo)*
-- `Services/INetworkSettingsService.cs`
-- `Services/PreferencesNetworkSettingsService.cs`
-- `ViewModels/SettingsViewModel.cs`
-- `Views/SettingsPage.xaml`
+- `Protocol/IvDeduplicationCache.cs` *(nuevo)*
 - `Protocol/IItdlController.cs`
 - `Protocol/ItdlDataLinkController.cs`
-- `MauiProgram.cs`
 - `Services/OwnPositionBftService.cs`
+- `ViewModels/LogViewModel.cs`
 - `ViewModels/MainViewModel.cs`
-- `Models/TacticalCopModels.cs`
-- `ViewModels/ChatViewModel.cs`
-- `ViewModels/CopViewModel.cs`
 - `MainPage.xaml`
 - `docs/ESTADO_FASES.md`
 
 ---
 
 ## Siguiente Paso Inmediato
-1. Realizar staging quirúrgico archivo por archivo (los 20 archivos listados arriba) y commit en `simedt_v2.0.0_fase4` cuando el operador lo indique.
-2. Completar **Fase 1** y **Fase 3** en **ITZAMNÁ (Ubuntu)** para levantar el COT Hub en `100.88.181.120:5006`.
-3. Ejecutar la **Compuerta Solo WAN Fase 4** (Motorola G56 `100.78.206.110` ↔ ITZAMNÁ COT `100.88.181.120:5006` + Fan-Out hacia un 2.º equipo WAN) y la **Compuerta RF Fase 2** (`:5005` + factor de radio AOI) antes de avanzar a **Fase 5 (`gateway-rf-wan-release`)**.
+1. Ejecutar validación local en **Motorola G56** (conmutación `RF+WAN`, relevo en emergencia, degradación parcial RF/WAN, GPS Externo/NMEA `:10011`, bloqueo BFT solo con GPS Externo, chat sin duplicados y consola `LOG` sin `[ITDL]` duplicado).
+2. Tras aprobar pruebas locales, realizar staging quirúrgico archivo por archivo (los 9 archivos listados arriba) y commit en `simedt_v2.0.0_fase5` (sin fusionar a `main`, sin `git tag v2.0.0` y sin cerrar ICD todavía).
+3. Continuar con **Fase 6 (`tactical-edit-upsert`)** en SIMEDT y **Fases 1 / 3 / 5** en **ITZAMNÁ (Ubuntu)** antes de ejecutar las compuertas físicas `RF`, `WAN` y `RF ↔ WAN` con radios Harris y el cierre oficial `v2.0.0`.

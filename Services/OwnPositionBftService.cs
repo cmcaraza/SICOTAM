@@ -567,7 +567,14 @@ public sealed class OwnPositionBftService : IOwnPositionBftService
 
         string name = _itdlController.LocalNameCpa ?? "LOCAL";
         string ip = _itdlController.LocalActiveIp;
-        string modeLabel = _itdlController.ActiveLinkMode == ItdlLinkMode.Wan ? "WAN" : "RF";
+        string modeLabel = _itdlController.ActiveLinkMode switch
+        {
+            ItdlLinkMode.Wan => "WAN",
+            ItdlLinkMode.RfWan => _itdlController.IsGatewayActive
+                ? "RF+WAN (GW)"
+                : (_itdlController.IsRfRunning ? "RF+WAN (SOLO RF)" : "RF+WAN (SOLO WAN)"),
+            _ => "RF"
+        };
 
         string suffix = IsBftEnabled
             ? (CurrentVisualState == OwnPositionVisualState.Transmitting ? " · BFT TX ON" : " · BFT ESPERA")

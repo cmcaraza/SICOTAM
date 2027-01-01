@@ -3,7 +3,8 @@
 public enum ItdlLinkMode
 {
     Rf,
-    Wan
+    Wan,
+    RfWan
 }
 
 public sealed class ItdlNetworkOptions
