@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Google.Protobuf;
@@ -18,6 +19,7 @@ namespace SICOTAM.ViewModels;
 public sealed partial class CopViewModel : ObservableObject
 {
     private readonly IItdlController _itdlController;
+    private readonly IPlanComnsRegistry _planRegistry;
     private readonly ITacticalCatalogService _catalogService;
     private readonly IMissionDatabaseService _missionDb;
     private readonly ITacticalLogService _logService;
@@ -112,6 +114,7 @@ public sealed partial class CopViewModel : ObservableObject
 
     public CopViewModel(
         IItdlController itdlController,
+        IPlanComnsRegistry planRegistry,
         ITacticalCatalogService catalogService,
         IMissionDatabaseService missionDb,
         ITacticalLogService logService,
@@ -119,6 +122,7 @@ public sealed partial class CopViewModel : ObservableObject
         IOwnPositionBftService bftService)
     {
         _itdlController = itdlController ?? throw new ArgumentNullException(nameof(itdlController));
+        _planRegistry = planRegistry ?? throw new ArgumentNullException(nameof(planRegistry));
         _catalogService = catalogService ?? throw new ArgumentNullException(nameof(catalogService));
         _missionDb = missionDb ?? throw new ArgumentNullException(nameof(missionDb));
         _logService = logService ?? throw new ArgumentNullException(nameof(logService));
@@ -287,6 +291,101 @@ public sealed partial class CopViewModel : ObservableObject
         }
     }
 
+    [RelayCommand]
+    private async Task CreateQuickPoiAtOwnPositionAsync()
+    {
+        await _catalogService.InitializeAsync().ConfigureAwait(false);
+
+        if (string.IsNullOrWhiteSpace(_ownTrackIdHex) ||
+            !_tracksById.TryGetValue(_ownTrackIdHex, out CopTrackItem? ownTrack))
+        {
+            ShowTxFeedback("✕ Sin posición GPS propia disponible para marcar POI.", isError: true);
+            return;
+        }
+
+        if (!_catalogService.TryComputeHash(
+                TacticalCatalogType.ClassPoi,
+                ItdlConstants.QuickPoiDefaultClass,
+                out _,
+                out byte[] classHash,
+                out _,
+                out _) ||
+            !_catalogService.TryValidatePoiCatalogs(classHash, out _))
+        {
+            IReadOnlyList<TacticalCatalogItem> poiClasses = _catalogService.GetItems(TacticalCatalogType.ClassPoi);
+            if (poiClasses.Count == 0)
+            {
+                ShowTxFeedback("✕ Catálogo class_POI no disponible en catalogs.db.", isError: true);
+                return;
+            }
+
+            classHash = poiClasses[0].HashBytes;
+        }
+
+        byte[] sourceHash = _catalogService.TryComputeHash(
+            TacticalCatalogType.FuentePoiAoi,
+            "MANUAL",
+            out _,
+            out byte[] manualHash,
+            out _,
+            out _)
+            ? manualHash
+            : _catalogService.GetItdlSourceHash();
+
+        string rawDistintivo = !string.IsNullOrWhiteSpace(_itdlController.LocalNameCpa)
+            ? _itdlController.LocalNameCpa.Trim()
+            : ownTrack.CallSign.Trim();
+
+        if (string.IsNullOrWhiteSpace(rawDistintivo) ||
+            string.Equals(rawDistintivo, "MI POSICIÓN", StringComparison.OrdinalIgnoreCase))
+        {
+            rawDistintivo = "SIMEDT";
+        }
+
+        string cleanDistintivo = new string(
+            rawDistintivo
+                .ToUpperInvariant()
+                .Select(c => char.IsWhiteSpace(c) ? '_' : c)
+                .ToArray());
+
+        string utcStamp = DateTime.UtcNow.ToString("yyMMdd_HHmmss", CultureInfo.InvariantCulture);
+        int maxPrefixLen = ItdlConstants.MaxPoiNameLength - (1 + utcStamp.Length); // 50 - 14 = 36
+        string prefix = cleanDistintivo.Length > maxPrefixLen
+            ? cleanDistintivo[..maxPrefixLen]
+            : cleanDistintivo;
+        string poiName = $"{prefix}_{utcStamp}";
+
+        float altitudeMeters = MathF.Round(ownTrack.Altitude / 3.28084f, 1);
+        byte[] idBytes = TacticalIdGenerator.GenerateManualId(_itdlController.LocalNameCpa);
+
+        var poi = new PointOfInterest
+        {
+            IdTactico = ByteString.CopyFrom(idBytes),
+            PoiName = poiName,
+            PoiLatitude = (float)ownTrack.Latitude,
+            PoiLongitude = (float)ownTrack.Longitude,
+            PoiAltitude = altitudeMeters,
+            PoiSource = ByteString.CopyFrom(sourceHash),
+            PoiClass = ByteString.CopyFrom(classHash),
+            PoiDescription = $"POI rápido en MI POSICIÓN ({utcStamp} UTC)"
+        };
+
+        if (_itdlController.LocalIdTactico is { Length: > 0 } localId)
+        {
+            poi.IdTacticoRemitente = ByteString.CopyFrom(localId);
+        }
+
+        // Candado OPSEC #4: solo crear y guardar localmente (sin TX automático ni pantalla de edición)
+        bool saved = await RegisterManualPoiAsync(poi).ConfigureAwait(false);
+        if (!saved)
+        {
+            ShowTxFeedback("✕ No se pudo guardar el POI rápido en base local.", isError: true);
+            return;
+        }
+
+        ShowTxFeedback($"✓ POI '{poiName}' guardado localmente ({ItdlConstants.QuickPoiDefaultClass}).", isError: false);
+    }
+
     private void OnBftStateChanged()
     {
         string? ownId = _ownTrackIdHex;
@@ -340,6 +439,12 @@ public sealed partial class CopViewModel : ObservableObject
             resolved.Identity.Descripcion,
             resolved.TrackClass.Descripcion);
 
+        string senderName = ResolveAuthorName(
+            track.IdTacticoRemitente.Span,
+            _itdlController.LocalActiveIp,
+            isManual: true,
+            isOwnUnit: false);
+
         var item = new CopTrackItem(
             idHex,
             track.CallSignTrack ?? string.Empty,
@@ -361,9 +466,10 @@ public sealed partial class CopViewModel : ObservableObject
             IsRestored: false,
             IsManual: true,
             IsTransmitted: false,
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            SenderName: senderName);
 
-        await _missionDb.SaveManualTrackAsync(track, _itdlController.LocalIpHost).ConfigureAwait(false);
+        await _missionDb.SaveManualTrackAsync(track, _itdlController.LocalActiveIp).ConfigureAwait(false);
 
         _tracksById[idHex] = item;
         RefreshUiCollections();
@@ -385,6 +491,12 @@ public sealed partial class CopViewModel : ObservableObject
         string idHex = Convert.ToHexString(poi.IdTactico.Span);
         var (_, accentHex) = TacticalSymbologyFactory.ResolvePoiColors(poiClass.Descripcion);
 
+        string senderName = ResolveAuthorName(
+            poi.IdTacticoRemitente.Span,
+            _itdlController.LocalActiveIp,
+            isManual: true,
+            isOwnUnit: false);
+
         var item = new CopPoiItem(
             idHex,
             poi.PoiName ?? string.Empty,
@@ -397,11 +509,12 @@ public sealed partial class CopViewModel : ObservableObject
             IsRestored: false,
             IsManual: true,
             IsTransmitted: false,
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            SenderName: senderName);
 
         await _missionDb.UpsertPoiAsync(
             poi,
-            _itdlController.LocalIpHost ?? string.Empty,
+            _itdlController.LocalActiveIp ?? string.Empty,
             isManual: true,
             isTransmitted: false).ConfigureAwait(false);
 
@@ -436,6 +549,12 @@ public sealed partial class CopViewModel : ObservableObject
         string idHex = Convert.ToHexString(aoi.IdTactico.Span);
         var (_, _, accentHex) = TacticalSymbologyFactory.ResolveAoiColors(aoiClass.Descripcion);
 
+        string senderName = ResolveAuthorName(
+            aoi.IdTacticoRemitente.Span,
+            _itdlController.LocalActiveIp,
+            isManual: true,
+            isOwnUnit: false);
+
         var item = new CopAoiItem(
             idHex,
             aoiClass.Descripcion,
@@ -452,11 +571,12 @@ public sealed partial class CopViewModel : ObservableObject
             IsRestored: false,
             IsManual: true,
             IsTransmitted: false,
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            SenderName: senderName);
 
         await _missionDb.UpsertAoiAsync(
             aoi,
-            _itdlController.LocalIpHost ?? string.Empty,
+            _itdlController.LocalActiveIp ?? string.Empty,
             isManual: true,
             isTransmitted: false).ConfigureAwait(false);
 
@@ -518,7 +638,8 @@ public sealed partial class CopViewModel : ObservableObject
             IsRestored: false,
             IsManual: false,
             IsTransmitted: false,
-            new DateTimeOffset(fix.UtcTimestamp).ToUnixTimeMilliseconds());
+            new DateTimeOffset(fix.UtcTimestamp).ToUnixTimeMilliseconds(),
+            SenderName: node.NameCpa);
 
         var protoTrack = new TacticalTrack
         {
@@ -580,6 +701,12 @@ public sealed partial class CopViewModel : ObservableObject
                 resolved.Identity.Descripcion,
                 resolved.TrackClass.Descripcion);
 
+            string author = ResolveAuthorName(
+                entity.IdTacticoRemisor,
+                entity.SenderIp,
+                entity.IsManual,
+                isOwnUnit: false);
+
             _tracksById[entity.IdTacticoHex] = new CopTrackItem(
                 entity.IdTacticoHex,
                 entity.CallSignTrack,
@@ -601,7 +728,8 @@ public sealed partial class CopViewModel : ObservableObject
                 IsRestored: true,
                 IsManual: entity.IsManual,
                 IsTransmitted: entity.IsTransmitted,
-                entity.ReceivedUtcMs);
+                entity.ReceivedUtcMs,
+                SenderName: author);
         }
 
         IReadOnlyList<PoiEntity> savedPois = await _missionDb.GetAllPoisAsync().ConfigureAwait(false);
@@ -611,6 +739,12 @@ public sealed partial class CopViewModel : ObservableObject
                 continue;
 
             var (_, accentHex) = TacticalSymbologyFactory.ResolvePoiColors(poiClass.Descripcion);
+
+            string author = ResolveAuthorName(
+                entity.IdTacticoRemisor,
+                entity.SenderIp,
+                entity.IsManual,
+                isOwnUnit: false);
 
             _poisById[entity.IdTacticoHex] = new CopPoiItem(
                 entity.IdTacticoHex,
@@ -624,7 +758,8 @@ public sealed partial class CopViewModel : ObservableObject
                 IsRestored: true,
                 IsManual: entity.IsManual,
                 IsTransmitted: entity.IsTransmitted,
-                entity.UpdatedUtcMs);
+                entity.UpdatedUtcMs,
+                SenderName: author);
         }
 
         IReadOnlyList<AoiEntity> savedAois = await _missionDb.GetAllAoisAsync().ConfigureAwait(false);
@@ -649,6 +784,12 @@ public sealed partial class CopViewModel : ObservableObject
 
             var (_, _, accentHex) = TacticalSymbologyFactory.ResolveAoiColors(aoiClass.Descripcion);
 
+            string author = ResolveAuthorName(
+                entity.IdTacticoRemisor,
+                entity.SenderIp,
+                entity.IsManual,
+                isOwnUnit: false);
+
             _aoisById[entity.IdTacticoHex] = new CopAoiItem(
                 entity.IdTacticoHex,
                 aoiClass.Descripcion,
@@ -665,7 +806,8 @@ public sealed partial class CopViewModel : ObservableObject
                 IsRestored: true,
                 IsManual: entity.IsManual,
                 IsTransmitted: entity.IsTransmitted,
-                entity.UpdatedUtcMs);
+                entity.UpdatedUtcMs,
+                SenderName: author);
         }
 
         IReadOnlyList<TrackHistoryEntity> ownHistory = await _missionDb.GetOwnRouteTrailAsync().ConfigureAwait(false);
@@ -881,6 +1023,19 @@ public sealed partial class CopViewModel : ObservableObject
         }
 
         await TransmitObjectByIdAsync(current.Kind, current.IdTacticoHex);
+    }
+
+    [RelayCommand]
+    private async Task ConfirmSelectedObjectRxAsync()
+    {
+        if (SelectedObject is not { CanConfirmRx: true } current)
+            return;
+
+        string ackText = $"CONFIRMO RX: {current.Title}";
+        bool sent = await _itdlController.SendChatAsync(ackText).ConfigureAwait(false);
+        ShowTxFeedback(
+            sent ? $"✓ {ackText}" : "✕ No enviado: enlace ITDL inactivo.",
+            isError: !sent);
     }
 
     // ==================== COMANDOS DEL RESUMEN COP Y BOTÓN ⋮ ====================
@@ -1152,10 +1307,13 @@ public sealed partial class CopViewModel : ObservableObject
                             : desc
                     };
 
+                    if (entity.IdTacticoRemisor is { Length: > 0 })
+                        proto.IdTacticoRemitente = ByteString.CopyFrom(entity.IdTacticoRemisor);
+
                     bool sent = await _itdlController.SendTrackAsync(proto).ConfigureAwait(false);
                     if (!sent)
                     {
-                        ShowTxFeedback("✕ No enviado: verifica enlace Wi-Fi táctico.", isError: true);
+                        ShowTxFeedback("✕ No enviado: verifica enlace ITDL activo (RF / WAN).", isError: true);
                         return;
                     }
 
@@ -1203,10 +1361,13 @@ public sealed partial class CopViewModel : ObservableObject
                             : desc
                     };
 
+                    if (entity.IdTacticoRemisor is { Length: > 0 })
+                        proto.IdTacticoRemitente = ByteString.CopyFrom(entity.IdTacticoRemisor);
+
                     bool sent = await _itdlController.SendPoiAsync(proto).ConfigureAwait(false);
                     if (!sent)
                     {
-                        ShowTxFeedback("✕ No enviado: verifica enlace Wi-Fi táctico.", isError: true);
+                        ShowTxFeedback("✕ No enviado: verifica enlace ITDL activo (RF / WAN).", isError: true);
                         return;
                     }
 
@@ -1253,10 +1414,13 @@ public sealed partial class CopViewModel : ObservableObject
                         AoiAreaType = ByteString.CopyFrom(entity.AoiAreaType)
                     };
 
+                    if (entity.IdTacticoRemisor is { Length: > 0 })
+                        proto.IdTacticoRemitente = ByteString.CopyFrom(entity.IdTacticoRemisor);
+
                     bool sent = await _itdlController.SendAoiAsync(proto).ConfigureAwait(false);
                     if (!sent)
                     {
-                        ShowTxFeedback("✕ No enviado: verifica enlace Wi-Fi táctico.", isError: true);
+                        ShowTxFeedback("✕ No enviado: verifica enlace ITDL activo (RF / WAN).", isError: true);
                         return;
                     }
 
@@ -1302,6 +1466,12 @@ public sealed partial class CopViewModel : ObservableObject
             resolved.Identity.Descripcion,
             resolved.TrackClass.Descripcion);
 
+        string senderName = ResolveAuthorName(
+            track.IdTacticoRemitente.Span,
+            senderIp,
+            isManual: false,
+            isOwnUnit: false);
+
         var item = new CopTrackItem(
             idHex,
             track.CallSignTrack ?? string.Empty,
@@ -1323,7 +1493,8 @@ public sealed partial class CopViewModel : ObservableObject
             IsRestored: false,
             IsManual: false,
             IsTransmitted: false,
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            SenderName: senderName);
 
         _tracksById[idHex] = item;
         _ = _missionDb.SaveRemoteTrackIfDueAsync(track, senderIp);
@@ -1351,6 +1522,12 @@ public sealed partial class CopViewModel : ObservableObject
         string idHex = Convert.ToHexString(poi.IdTactico.Span);
         var (_, accentHex) = TacticalSymbologyFactory.ResolvePoiColors(poiClass.Descripcion);
 
+        string senderName = ResolveAuthorName(
+            poi.IdTacticoRemitente.Span,
+            senderIp,
+            isManual: false,
+            isOwnUnit: false);
+
         var item = new CopPoiItem(
             idHex,
             poi.PoiName ?? string.Empty,
@@ -1363,7 +1540,8 @@ public sealed partial class CopViewModel : ObservableObject
             IsRestored: false,
             IsManual: false,
             IsTransmitted: false,
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            SenderName: senderName);
 
         _poisById[idHex] = item;
         _ = _missionDb.UpsertPoiAsync(poi, senderIp, isManual: false, isTransmitted: false);
@@ -1397,6 +1575,12 @@ public sealed partial class CopViewModel : ObservableObject
         string idHex = Convert.ToHexString(aoi.IdTactico.Span);
         var (_, _, accentHex) = TacticalSymbologyFactory.ResolveAoiColors(aoiClass.Descripcion);
 
+        string senderName = ResolveAuthorName(
+            aoi.IdTacticoRemitente.Span,
+            senderIp,
+            isManual: false,
+            isOwnUnit: false);
+
         var item = new CopAoiItem(
             idHex,
             aoiClass.Descripcion,
@@ -1413,7 +1597,8 @@ public sealed partial class CopViewModel : ObservableObject
             IsRestored: false,
             IsManual: false,
             IsTransmitted: false,
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            SenderName: senderName);
 
         _aoisById[idHex] = item;
         _ = _missionDb.UpsertAoiAsync(aoi, senderIp, isManual: false, isTransmitted: false);
@@ -1439,6 +1624,10 @@ public sealed partial class CopViewModel : ObservableObject
         if (track.Mod3 > 0)
             extraParts.Add($"M3: {track.Mod3}");
 
+        string authorLine = !track.IsOwnUnit && !string.IsNullOrWhiteSpace(track.SenderName)
+            ? $"REMITENTE: {track.SenderName}"
+            : string.Empty;
+
         var card = new TacticalSelectionCard(
             TacticalObjectKind.Track,
             track.IdTacticoHex,
@@ -1451,7 +1640,10 @@ public sealed partial class CopViewModel : ObservableObject
             track.AccentHex,
             track.Latitude,
             track.Longitude,
-            CanShowTrail: true);
+            CanShowTrail: true,
+            AuthorLine: authorLine,
+            IsOwnUnit: track.IsOwnUnit,
+            CanConfirmRx: !track.IsOwnUnit && !track.IsManual);
 
         MainThread.BeginInvokeOnMainThread(() =>
         {
@@ -1474,6 +1666,10 @@ public sealed partial class CopViewModel : ObservableObject
 
     private void ShowPoiCard(CopPoiItem poi)
     {
+        string authorLine = !string.IsNullOrWhiteSpace(poi.SenderName)
+            ? $"REMITENTE: {poi.SenderName}"
+            : string.Empty;
+
         var card = new TacticalSelectionCard(
             TacticalObjectKind.Poi,
             poi.IdTacticoHex,
@@ -1486,7 +1682,10 @@ public sealed partial class CopViewModel : ObservableObject
             poi.AccentHex,
             poi.Latitude,
             poi.Longitude,
-            CanShowTrail: false);
+            CanShowTrail: false,
+            AuthorLine: authorLine,
+            IsOwnUnit: false,
+            CanConfirmRx: !poi.IsManual);
 
         MainThread.BeginInvokeOnMainThread(() =>
         {
@@ -1513,6 +1712,10 @@ public sealed partial class CopViewModel : ObservableObject
             telemetry = $"ALT: {aoi.MinAlt:F0}-{aoi.MaxAlt:F0} ft  ·  VÉRTICES: {aoi.PointsCount}";
         }
 
+        string authorLine = !string.IsNullOrWhiteSpace(aoi.SenderName)
+            ? $"REMITENTE: {aoi.SenderName}"
+            : string.Empty;
+
         var card = new TacticalSelectionCard(
             TacticalObjectKind.Aoi,
             aoi.IdTacticoHex,
@@ -1525,7 +1728,10 @@ public sealed partial class CopViewModel : ObservableObject
             aoi.AccentHex,
             aoi.CenterLatitude,
             aoi.CenterLongitude,
-            CanShowTrail: false);
+            CanShowTrail: false,
+            AuthorLine: authorLine,
+            IsOwnUnit: false,
+            CanConfirmRx: !aoi.IsManual);
 
         MainThread.BeginInvokeOnMainThread(() =>
         {
@@ -1617,6 +1823,38 @@ public sealed partial class CopViewModel : ObservableObject
 
             CopSummaryText = summary;
         });
+    }
+
+    private string ResolveAuthorName(
+        ReadOnlySpan<byte> remitenteId,
+        string? senderIp,
+        bool isManual,
+        bool isOwnUnit)
+    {
+        if (isOwnUnit)
+            return string.Empty;
+
+        if (!remitenteId.IsEmpty)
+        {
+            TacticalNode? authorNode = _planRegistry.GetNodeByIdTactico(remitenteId);
+            if (authorNode is not null && !string.IsNullOrWhiteSpace(authorNode.NameCpa))
+                return authorNode.NameCpa;
+        }
+
+        if (isManual)
+            return _itdlController.LocalNameCpa ?? "LOCAL";
+
+        if (!string.IsNullOrWhiteSpace(senderIp))
+        {
+            TacticalNode? byIp = _planRegistry.GetNodeByIpHost(senderIp)
+                ?? _planRegistry.GetNodeByIpWan(senderIp);
+            if (byIp is not null && !string.IsNullOrWhiteSpace(byIp.NameCpa))
+                return byIp.NameCpa;
+
+            return senderIp.Trim();
+        }
+
+        return string.Empty;
     }
 
     private bool IsOwnTrackId(string? idHex) =>

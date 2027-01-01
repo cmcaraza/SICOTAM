@@ -9,6 +9,7 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
 {
     public const string DefaultMulticastIp = ItdlConstants.DefaultMulticastAddress;
     public const int DefaultPort = ItdlConstants.DefaultRfPort;
+    public const int DefaultWanPort = ItdlConstants.DefaultWanPort;
     public const int DefaultTtl = ItdlConstants.DefaultMulticastTtl;
     public const int DefaultHeartbeatMs = ItdlConstants.DefaultHeartbeatIntervalMs;
     public const int DefaultPresenceTimeoutSeconds = ItdlConstants.DefaultPresenceTimeoutSeconds;
@@ -16,6 +17,7 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
 
     private const string KeyMulticastIp = "itdl_multicast_ip";
     private const string KeyPort = "itdl_port";
+    private const string KeyWanPort = "itdl_wan_port";
     private const string KeyTtl = "itdl_ttl";
     private const string KeyHeartbeatMs = "itdl_heartbeat_ms";
     private const string KeyPresenceTimeoutSec = "itdl_presence_timeout_sec";
@@ -35,6 +37,7 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
     {
         CurrentOptions.MulticastAddress = Preferences.Default.Get(KeyMulticastIp, DefaultMulticastIp);
         CurrentOptions.Port = Preferences.Default.Get(KeyPort, DefaultPort);
+        CurrentOptions.WanPort = Preferences.Default.Get(KeyWanPort, DefaultWanPort);
         CurrentOptions.MulticastTtl = Preferences.Default.Get(KeyTtl, DefaultTtl);
         CurrentOptions.HeartbeatIntervalMs = Preferences.Default.Get(KeyHeartbeatMs, DefaultHeartbeatMs);
         CurrentOptions.HarrisNmeaPort = Preferences.Default.Get(KeyHarrisNmeaPort, DefaultHarrisNmeaPort);
@@ -50,6 +53,7 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
     public bool TryValidateAndSave(
         string multicastIp,
         int port,
+        int wanPort,
         int ttl,
         int heartbeatMs,
         int presenceTimeoutSeconds,
@@ -74,7 +78,19 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
 
         if (port < ItdlConstants.MinUdpPort || port > ItdlConstants.MaxUdpPort)
         {
-            errorMessage = $"El puerto UDP ITDL debe estar entre {ItdlConstants.MinUdpPort} y {ItdlConstants.MaxUdpPort}.";
+            errorMessage = $"El puerto UDP ITDL RF debe estar entre {ItdlConstants.MinUdpPort} y {ItdlConstants.MaxUdpPort}.";
+            return false;
+        }
+
+        if (wanPort < ItdlConstants.MinUdpPort || wanPort > ItdlConstants.MaxUdpPort)
+        {
+            errorMessage = $"El puerto UDP ITDL WAN debe estar entre {ItdlConstants.MinUdpPort} y {ItdlConstants.MaxUdpPort}.";
+            return false;
+        }
+
+        if (wanPort == port)
+        {
+            errorMessage = "El puerto UDP WAN no puede coincidir con el puerto UDP RF.";
             return false;
         }
 
@@ -110,14 +126,15 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
             return false;
         }
 
-        if (harrisNmeaPort == port)
+        if (harrisNmeaPort == port || harrisNmeaPort == wanPort)
         {
-            errorMessage = "El puerto Harris NMEA no puede coincidir con el puerto UDP ITDL.";
+            errorMessage = "El puerto Harris NMEA no puede coincidir con los puertos UDP ITDL (RF o WAN).";
             return false;
         }
 
         Preferences.Default.Set(KeyMulticastIp, cleanIp);
         Preferences.Default.Set(KeyPort, port);
+        Preferences.Default.Set(KeyWanPort, wanPort);
         Preferences.Default.Set(KeyTtl, ttl);
         Preferences.Default.Set(KeyHeartbeatMs, heartbeatMs);
         Preferences.Default.Set(KeyPresenceTimeoutSec, presenceTimeoutSeconds);
@@ -125,6 +142,7 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
 
         CurrentOptions.MulticastAddress = cleanIp;
         CurrentOptions.Port = port;
+        CurrentOptions.WanPort = wanPort;
         CurrentOptions.MulticastTtl = ttl;
         CurrentOptions.HeartbeatIntervalMs = heartbeatMs;
         CurrentOptions.PresenceTimeoutSeconds = presenceTimeoutSeconds;
@@ -139,6 +157,7 @@ public sealed class PreferencesNetworkSettingsService : INetworkSettingsService
     {
         Preferences.Default.Remove(KeyMulticastIp);
         Preferences.Default.Remove(KeyPort);
+        Preferences.Default.Remove(KeyWanPort);
         Preferences.Default.Remove(KeyTtl);
         Preferences.Default.Remove(KeyHeartbeatMs);
         Preferences.Default.Remove(KeyPresenceTimeoutSec);

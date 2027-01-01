@@ -72,11 +72,13 @@ namespace SICOTAM
             builder.Services.AddSingleton<IGpsService, SICOTAM.Platforms.Android.AndroidGpsService>();
             builder.Services.AddSingleton<IMulticastLockService, SICOTAM.Platforms.Android.AndroidMulticastLockService>();
             builder.Services.AddSingleton<IWifiNetworkMonitorService, SICOTAM.Platforms.Android.AndroidWifiNetworkMonitorService>();
+            builder.Services.AddSingleton<IWanNetworkMonitorService, SICOTAM.Platforms.Android.AndroidWanNetworkMonitorService>();
             builder.Services.AddSingleton<IItdlBackgroundService, SICOTAM.Platforms.Android.AndroidItdlBackgroundService>();
 #else
             builder.Services.AddSingleton<IGpsService, MauiGpsService>();
             builder.Services.AddSingleton<IMulticastLockService, NoOpMulticastLockService>();
             builder.Services.AddSingleton<IWifiNetworkMonitorService, NoOpWifiNetworkMonitorService>();
+            builder.Services.AddSingleton<IWanNetworkMonitorService, NoOpWanNetworkMonitorService>();
             builder.Services.AddSingleton<IItdlBackgroundService, NoOpItdlBackgroundService>();
 #endif
 
@@ -86,8 +88,9 @@ namespace SICOTAM
             builder.Services.AddSingleton(networkOptions);
             builder.Services.AddSingleton<INetworkSettingsService>(networkSettingsService);
 
-            // Motor de Red y Controlador ITDL
+            // Motor de Red y Controlador ITDL (RF :5005 + WAN :5006)
             builder.Services.AddSingleton<IItdlNetworkTransport, UdpMulticastTransport>();
+            builder.Services.AddSingleton<IItdlWanTransport, UdpWanUnicastTransport>();
             builder.Services.AddSingleton<IItdlController, ItdlDataLinkController>();
             // Receptor NMEA de radios Harris Falcon III (UDP 10011)
             builder.Services.AddSingleton<IHarrisNmeaListener, HarrisNmeaListener>();

@@ -12,17 +12,30 @@ public interface IItdlController : IDisposable
     event Action<PointOfInterest, string>? PoiReceived;
     event Action<AreaOfInterest, string>? AoiReceived;
     event Action<string, TacticalChat>? ChatSent;
+    event Action<bool, string?>? CotHeartbeatAlertChanged; // (isLost, alertMessage)
 
     bool IsRunning { get; }
     bool IsBftTransmitting { get; }
+    ItdlLinkMode ActiveLinkMode { get; }
+    int ActiveWanHubIndex { get; }
+    string? ActiveCotName { get; }
+    string? ActiveCotIpWan { get; }
+    bool IsCotHeartbeatLost { get; }
+
     string? LocalIpHost { get; }
+    string? LocalIpWan { get; }
+    string? LocalActiveIp { get; }
     string? LocalNameCpa { get; }
+    byte[]? LocalIdTactico { get; }
 
     IReadOnlyList<ActiveNodeState> GetOnlineNodesSnapshot();
     void SetBftTransmitting(bool isTransmitting);
 
     Task<bool> StartAsync(CancellationToken cancellationToken = default);
     void Stop();
+    Task<bool> SetLinkModeAsync(ItdlLinkMode mode, CancellationToken cancellationToken = default);
+    Task<bool> SetWanHubAsync(int hubIndex, CancellationToken cancellationToken = default);
+
     Task<bool> SendHeartbeatAsync(CancellationToken cancellationToken = default);
     Task<bool> SendChatAsync(string text, CancellationToken cancellationToken = default);
 

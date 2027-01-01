@@ -86,12 +86,14 @@
 
                             <Grid ColumnDefinitions="*, *" ColumnSpacing="10">
                                 <VerticalStackLayout Grid.Column="0" Spacing="4">
-                                    <Label Text="Puerto UDP" TextColor="#94A3B8" FontSize="12" />
+                                    <Label Text="Puerto RF (UDP)" TextColor="#94A3B8" FontSize="12" />
                                     <Entry Text="{Binding PortText}"
                                            IsEnabled="{Binding IsNetworkEditingEnabled}"
                                            Keyboard="Numeric"
                                            BackgroundColor="#070B12"
-                                           TextColor="White" />
+                                           TextColor="White"
+                                           Placeholder="5005"
+                                           PlaceholderColor="#475569" />
                                 </VerticalStackLayout>
 
                                 <VerticalStackLayout Grid.Column="1" Spacing="4">
@@ -132,16 +134,29 @@
                                    TextColor="#64748B"
                                    FontSize="11" />
 
-                            <VerticalStackLayout Spacing="4">
-                                <Label Text="Puerto Harris NMEA (UDP)" TextColor="#94A3B8" FontSize="12" />
-                                <Entry Text="{Binding HarrisNmeaPortText}"
-                                       IsEnabled="{Binding IsNetworkEditingEnabled}"
-                                       Keyboard="Numeric"
-                                       BackgroundColor="#070B12"
-                                       TextColor="White"
-                                       Placeholder="10011"
-                                       PlaceholderColor="#475569" />
-                            </VerticalStackLayout>
+                            <Grid ColumnDefinitions="*, *" ColumnSpacing="10">
+                                <VerticalStackLayout Grid.Column="0" Spacing="4">
+                                    <Label Text="Puerto WAN (UDP)" TextColor="#94A3B8" FontSize="12" />
+                                    <Entry Text="{Binding WanPortText}"
+                                           IsEnabled="{Binding IsNetworkEditingEnabled}"
+                                           Keyboard="Numeric"
+                                           BackgroundColor="#070B12"
+                                           TextColor="White"
+                                           Placeholder="5006"
+                                           PlaceholderColor="#475569" />
+                                </VerticalStackLayout>
+
+                                <VerticalStackLayout Grid.Column="1" Spacing="4">
+                                    <Label Text="Puerto Harris NMEA (UDP)" TextColor="#94A3B8" FontSize="12" />
+                                    <Entry Text="{Binding HarrisNmeaPortText}"
+                                           IsEnabled="{Binding IsNetworkEditingEnabled}"
+                                           Keyboard="Numeric"
+                                           BackgroundColor="#070B12"
+                                           TextColor="White"
+                                           Placeholder="10011"
+                                           PlaceholderColor="#475569" />
+                                </VerticalStackLayout>
+                            </Grid>
 
                             <Grid ColumnDefinitions="*, *" ColumnSpacing="10" Margin="0,6,0,0">
                                 <Button Grid.Column="0"

@@ -231,9 +231,8 @@ public sealed class OwnPositionBftService : IOwnPositionBftService
                 "BFT bloqueado en GPS Externo: el radio Harris ya reporta tu posición.");
         }
 
-        // Validación 2: requiere IP autorizada en el Plan CSV y enlace activo
-        if (!_itdlController.IsRunning || string.IsNullOrWhiteSpace(_itdlController.LocalIpHost) ||
-            _planRegistry.GetIdTacticoForIp(_itdlController.LocalIpHost) is not { Length: > 0 })
+        // Validación 2: requiere identidad autorizada en el Plan CSV (Mapa 1 RF o Mapa 2 WAN) y enlace activo
+        if (!_itdlController.IsRunning || _itdlController.LocalIdTactico is not { Length: > 0 })
         {
             return new BftToggleResult(
                 false,
@@ -330,7 +329,7 @@ public sealed class OwnPositionBftService : IOwnPositionBftService
     private async Task TrySendIfDueAsync(DateTime nowUtc, CancellationToken ct)
     {
         GpsPosition? fixToSend = null;
-        string? localIp = null;
+        byte[]? localId = null;
         string? localCallSign = null;
 
         lock (_sync)
@@ -338,7 +337,7 @@ public sealed class OwnPositionBftService : IOwnPositionBftService
             if (_txInFlight || !IsBftEnabled || IsExternalGpsSource)
                 return;
 
-            if (!_itdlController.IsRunning || string.IsNullOrWhiteSpace(_itdlController.LocalIpHost))
+            if (!_itdlController.IsRunning || _itdlController.LocalIdTactico is not { Length: > 0 } currentId)
                 return;
 
             if (_latestGnssFix is null || (nowUtc - _lastGnssFixUtc) > SignalTimeout)
@@ -375,13 +374,13 @@ public sealed class OwnPositionBftService : IOwnPositionBftService
 
             _txInFlight = true;
             fixToSend = _latestGnssFix;
-            localIp = _itdlController.LocalIpHost;
+            localId = currentId.ToArray();
             localCallSign = _itdlController.LocalNameCpa;
         }
 
         try
         {
-            TacticalTrack? track = BuildOwnBftTrack(fixToSend!, localIp!, localCallSign);
+            TacticalTrack? track = BuildOwnBftTrack(fixToSend!, localId!, localCallSign);
             if (track is null)
                 return;
 
@@ -405,9 +404,8 @@ public sealed class OwnPositionBftService : IOwnPositionBftService
         }
     }
 
-    private TacticalTrack? BuildOwnBftTrack(GpsPosition fix, string localIp, string? localCallSign)
+    private TacticalTrack? BuildOwnBftTrack(GpsPosition fix, byte[] myId, string? localCallSign)
     {
-        byte[]? myId = _planRegistry.GetIdTacticoForIp(localIp);
         if (myId is not { Length: > 0 })
             return null;
 
@@ -489,7 +487,7 @@ public sealed class OwnPositionBftService : IOwnPositionBftService
         }
         else if (IsBftEnabled)
         {
-            bool linkOk = _itdlController.IsRunning && !string.IsNullOrWhiteSpace(_itdlController.LocalIpHost);
+            bool linkOk = _itdlController.IsRunning && _itdlController.LocalIdTactico is { Length: > 0 };
             bool gnssFresh = hasGnssFix && secondsSinceGnss < SignalTimeout.TotalSeconds;
 
             if (!linkOk)
@@ -497,7 +495,7 @@ public sealed class OwnPositionBftService : IOwnPositionBftService
                 IsSignalLost = !gnssFresh;
                 CurrentVisualState = OwnPositionVisualState.Alert;
                 AlertBannerText = "BFT SIN ENLACE ITDL";
-                StatusSummary = "BFT en espera: sin enlace Wi-Fi táctico. Reanudará automáticamente.";
+                StatusSummary = "BFT en espera: sin enlace ITDL activo. Reanudará automáticamente.";
                 LogAlertTransitionLocked("NO_LINK", "BFT pausado temporalmente: enlace ITDL inactivo.");
             }
             else if (!gnssFresh)
@@ -539,7 +537,7 @@ public sealed class OwnPositionBftService : IOwnPositionBftService
             {
                 CurrentVisualState = OwnPositionVisualState.Silent;
                 AlertBannerText = null;
-                StatusSummary = "BFT en silencio (solo local · disponible en modo RF + GPS Interno).";
+                StatusSummary = "BFT en silencio (solo local · disponible con GPS Interno).";
                 _lastAlertReason = string.Empty;
             }
         }
@@ -564,22 +562,23 @@ public sealed class OwnPositionBftService : IOwnPositionBftService
 
     private void SyncForegroundNotification()
     {
-        if (!_itdlController.IsRunning || string.IsNullOrWhiteSpace(_itdlController.LocalIpHost))
+        if (!_itdlController.IsRunning || string.IsNullOrWhiteSpace(_itdlController.LocalActiveIp))
             return;
 
         string name = _itdlController.LocalNameCpa ?? "LOCAL";
-        string ip = _itdlController.LocalIpHost;
+        string ip = _itdlController.LocalActiveIp;
+        string modeLabel = _itdlController.ActiveLinkMode == ItdlLinkMode.Wan ? "WAN" : "RF";
 
         string suffix = IsBftEnabled
             ? (CurrentVisualState == OwnPositionVisualState.Transmitting ? " · BFT TX ON" : " · BFT ESPERA")
             : string.Empty;
 
-        string tag = $"{name}|{ip}|{suffix}";
+        string tag = $"{modeLabel}|{name}|{ip}|{suffix}";
         if (string.Equals(_lastNotificationTag, tag, StringComparison.Ordinal))
             return;
 
         _lastNotificationTag = tag;
-        _backgroundService.UpdateStatus($"ITDL activo: {name} ({ip}){suffix}");
+        _backgroundService.UpdateStatus($"ITDL {modeLabel} activo: {name} ({ip}){suffix}");
     }
 
     private void StopLoopLocked()

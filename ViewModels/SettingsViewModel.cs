@@ -51,6 +51,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     private string _portText = string.Empty;
 
     [ObservableProperty]
+    private string _wanPortText = string.Empty;
+
+    [ObservableProperty]
     private string _ttlText = string.Empty;
 
     [ObservableProperty]
@@ -210,7 +213,14 @@ public sealed partial class SettingsViewModel : ObservableObject
         if (!int.TryParse(PortText?.Trim(), out int port))
         {
             HasError = true;
-            StatusMessage = "El puerto UDP ITDL debe ser un número entero válido.";
+            StatusMessage = "El puerto UDP ITDL RF debe ser un número entero válido.";
+            return;
+        }
+
+        if (!int.TryParse(WanPortText?.Trim(), out int wanPort))
+        {
+            HasError = true;
+            StatusMessage = "El puerto UDP ITDL WAN debe ser un número entero válido.";
             return;
         }
 
@@ -245,6 +255,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         if (!_networkSettings.TryValidateAndSave(
                 MulticastAddress,
                 port,
+                wanPort,
                 ttl,
                 heartbeatMs,
                 presenceTimeoutSec,
@@ -258,7 +269,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         IsNetworkEditingEnabled = false;
         HasError = false;
-        StatusMessage = $"Configuración guardada (ITDL :{port} | Timeout {presenceTimeoutSec} s | Harris NMEA :{harrisNmeaPort}).";
+        StatusMessage = $"Configuración guardada (RF :{port} | WAN :{wanPort} | Timeout {presenceTimeoutSec} s | NMEA :{harrisNmeaPort}).";
     }
 
     [RelayCommand(CanExecute = nameof(IsNetworkEditingEnabled))]
@@ -268,7 +279,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         IsNetworkEditingEnabled = false;
         HasError = false;
         StatusMessage =
-            $"Valores restaurados a fábrica ({ItdlConstants.DefaultMulticastAddress}:{ItdlConstants.DefaultRfPort} | TTL {ItdlConstants.DefaultMulticastTtl} | HB {ItdlConstants.DefaultHeartbeatIntervalMs} ms | Timeout {ItdlConstants.DefaultPresenceTimeoutSeconds} s | NMEA :{ItdlConstants.DefaultHarrisNmeaPort}).";
+            $"Valores restaurados a fábrica ({ItdlConstants.DefaultMulticastAddress}:{ItdlConstants.DefaultRfPort} | WAN :{ItdlConstants.DefaultWanPort} | TTL {ItdlConstants.DefaultMulticastTtl} | HB {ItdlConstants.DefaultHeartbeatIntervalMs} ms | Timeout {ItdlConstants.DefaultPresenceTimeoutSeconds} s | NMEA :{ItdlConstants.DefaultHarrisNmeaPort}).";
     }
 
     private bool CanAddCatalogItem() =>
@@ -307,6 +318,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         MulticastAddress = opt.MulticastAddress;
         PortText = opt.Port.ToString();
+        WanPortText = opt.WanPort.ToString();
         TtlText = opt.MulticastTtl.ToString();
         HeartbeatIntervalText = opt.HeartbeatIntervalMs.ToString();
         PresenceTimeoutText = opt.PresenceTimeoutSeconds.ToString();
