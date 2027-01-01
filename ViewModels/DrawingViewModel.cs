@@ -26,6 +26,15 @@ public sealed partial class DrawingViewModel : ObservableObject
 
     private readonly List<(double Lat, double Lon)> _aoiVertices = [];
 
+    // Estado interno de edición táctica (Fase 6) — siempre limpiado al guardar, cancelar o cerrar
+    private byte[]? _editingIdBytes;
+    private DrawingObjectMode? _editingMode;
+    private AoiShapeKind? _editingAoiShape;
+    private int _editingTrackMmsi;
+    private int _editingTrackMod1;
+    private int _editingTrackMod2;
+    private int _editingTrackMod3;
+
     public ObservableCollection<string> TrackIdentityNames { get; } = [];
     public ObservableCollection<string> TrackDimensionNames { get; } = [];
     public ObservableCollection<string> TrackClassNames { get; } = [];
@@ -34,6 +43,20 @@ public sealed partial class DrawingViewModel : ObservableObject
 
     public event Action<bool>? MapPickModeChanged;
     public event Action<AoiShapeKind, IReadOnlyList<(double Lat, double Lon)>, float>? DraftAoiChanged;
+    public event Action? EditCompleted;
+    public event Action? EditCancelled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsNotEditing))]
+    [NotifyPropertyChangedFor(nameof(CanSwitchObjectMode))]
+    [NotifyPropertyChangedFor(nameof(CanSwitchAoiShape))]
+    [NotifyPropertyChangedFor(nameof(SaveTrackButtonText))]
+    [NotifyPropertyChangedFor(nameof(SavePoiButtonText))]
+    [NotifyPropertyChangedFor(nameof(SaveAoiButtonText))]
+    private bool _isEditing;
+
+    [ObservableProperty]
+    private string _editingBannerText = string.Empty;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsTrackMode))]
@@ -135,6 +158,22 @@ public sealed partial class DrawingViewModel : ObservableObject
     [ObservableProperty]
     private string _aoiVerticesSummary = "0 vértices marcados.";
 
+    public bool IsNotEditing => !IsEditing;
+    public bool CanSwitchObjectMode => !IsEditing;
+    public bool CanSwitchAoiShape => !IsEditing;
+
+    public string SaveTrackButtonText => IsEditing
+        ? "ACTUALIZAR TRAZA (LOCAL)"
+        : "GUARDAR TRAZA (MANUAL)";
+
+    public string SavePoiButtonText => IsEditing
+        ? "ACTUALIZAR POI (LOCAL)"
+        : "GUARDAR POI (MANUAL)";
+
+    public string SaveAoiButtonText => IsEditing
+        ? "ACTUALIZAR AOI (LOCAL)"
+        : "GUARDAR AOI (MANUAL)";
+
     public bool IsTrackMode => ActiveMode == DrawingObjectMode.Track;
     public bool IsPoiMode => ActiveMode == DrawingObjectMode.Poi;
     public bool IsAoiMode => ActiveMode == DrawingObjectMode.Aoi;
@@ -162,9 +201,10 @@ public sealed partial class DrawingViewModel : ObservableObject
             if (!TryParsePositiveFloat(AoiRadiusKmText, out float km))
                 return "Ingresa km (ej. 1.0 = 1 km, 0.500 = 500 m, 0.01 = 10 m)";
 
+            double meters = km * ItdlConstants.AoiRadiusToMetersMultiplier;
             return km >= 1.0f
-                ? $"Equivale a {km:0.###} km ({km * 1000f:0} m)"
-                : $"Equivale a {km * 1000f:0.#} metros";
+                ? $"Equivale a {km:0.###} km ({meters:0} m)"
+                : $"Equivale a {meters:0.#} metros";
         }
     }
 
@@ -222,12 +262,15 @@ public sealed partial class DrawingViewModel : ObservableObject
 
         _trackIdentityItems = _catalogService.GetItems(TacticalCatalogType.TrackIdentity);
         _trackDimensionItems = _catalogService.GetItems(TacticalCatalogType.DimencionBatalla);
-        _trackClassItems = _catalogService.GetItems(TacticalCatalogType.ClassTrack);
+        // Candado doctrinal Fase 6: bloquear únicamente la clase UNIDADPROPIA en el editor
+        _trackClassItems = _catalogService.GetItems(TacticalCatalogType.ClassTrack)
+            .Where(i => !TacticalEditPolicy.IsLockedTrackClass(i.Descripcion))
+            .ToArray();
         _poiClassItems = _catalogService.GetItems(TacticalCatalogType.ClassPoi);
         _aoiClassItems = _catalogService.GetItems(TacticalCatalogType.ClassAoi);
         _aoiTypeItems = _catalogService.GetItems(TacticalCatalogType.TypeAoi);
 
-        MainThread.BeginInvokeOnMainThread(() =>
+        void PopulatePickers()
         {
             FillCollection(TrackIdentityNames, _trackIdentityItems);
             FillCollection(TrackDimensionNames, _trackDimensionItems);
@@ -262,17 +305,185 @@ public sealed partial class DrawingViewModel : ObservableObject
             {
                 SelectedAoiClassIndex = 0;
             }
-        });
+        }
+
+        if (MainThread.IsMainThread)
+        {
+            PopulatePickers();
+        }
+        else
+        {
+            MainThread.BeginInvokeOnMainThread(PopulatePickers);
+        }
+    }
+
+    public bool BeginEditTrack(CopTrackItem track)
+    {
+        if (track is null || !_copVm.CanEditTrack(track))
+            return false;
+
+        if (!TryDecodeTacticalId(track.IdTacticoHex, out byte[] idBytes))
+            return false;
+
+        EnsureCatalogsLoaded();
+        ClearEditingStateInternal(resetFormFields: false);
+
+        _editingIdBytes = idBytes;
+        _editingMode = DrawingObjectMode.Track;
+        _editingAoiShape = null;
+        _editingTrackMmsi = track.Mmsi;
+        _editingTrackMod1 = track.Mod1;
+        _editingTrackMod2 = track.Mod2;
+        _editingTrackMod3 = track.Mod3;
+
+        IsEditing = true;
+        EditingBannerText = $"EDITANDO TRAZA · {track.DisplayTitle}";
+        ActiveMode = DrawingObjectMode.Track;
+
+        LatitudeText = track.Latitude.ToString("F6", CultureInfo.InvariantCulture);
+        LongitudeText = track.Longitude.ToString("F6", CultureInfo.InvariantCulture);
+        TrackCallSign = track.CallSign ?? string.Empty;
+        TrackAltitudeText = track.Altitude.ToString("0.##", CultureInfo.InvariantCulture);
+        TrackCourseText = track.Course.ToString("0.##", CultureInfo.InvariantCulture);
+        TrackSpeedText = track.Speed.ToString("0.##", CultureInfo.InvariantCulture);
+        TrackDescription = track.Description ?? string.Empty;
+
+        SelectedTrackIdentityIndex = FindIndexOrDefault(_trackIdentityItems, track.IdentityName);
+        SelectedTrackDimensionIndex = FindIndexOrDefault(_trackDimensionItems, track.DimBatName);
+        SelectedTrackClassIndex = FindIndexOrDefault(_trackClassItems, track.ClassName);
+
+        HasError = false;
+        StatusMessage = "Modifica los campos deseados y pulsa ACTUALIZAR TRAZA (guardado local, sin TX automático).";
+        DraftAoiChanged?.Invoke(SelectedAoiShape, Array.Empty<(double, double)>(), 0f);
+        return true;
+    }
+
+    public bool BeginEditPoi(CopPoiItem poi)
+    {
+        if (poi is null || !poi.CanEdit)
+            return false;
+
+        if (!TryDecodeTacticalId(poi.IdTacticoHex, out byte[] idBytes))
+            return false;
+
+        EnsureCatalogsLoaded();
+        ClearEditingStateInternal(resetFormFields: false);
+
+        _editingIdBytes = idBytes;
+        _editingMode = DrawingObjectMode.Poi;
+        _editingAoiShape = null;
+
+        IsEditing = true;
+        EditingBannerText = $"EDITANDO POI · {poi.DisplayTitle}";
+        ActiveMode = DrawingObjectMode.Poi;
+
+        LatitudeText = poi.Latitude.ToString("F6", CultureInfo.InvariantCulture);
+        LongitudeText = poi.Longitude.ToString("F6", CultureInfo.InvariantCulture);
+        PoiName = poi.Name ?? string.Empty;
+        PoiAltitudeText = poi.Altitude.ToString("0.##", CultureInfo.InvariantCulture);
+        PoiDescription = poi.Description ?? string.Empty;
+        SelectedPoiClassIndex = FindIndexOrDefault(_poiClassItems, poi.ClassName);
+
+        HasError = false;
+        StatusMessage = "Modifica los campos deseados y pulsa ACTUALIZAR POI (guardado local, sin TX automático).";
+        DraftAoiChanged?.Invoke(SelectedAoiShape, Array.Empty<(double, double)>(), 0f);
+        return true;
+    }
+
+    public bool BeginEditAoi(CopAoiItem aoi)
+    {
+        if (aoi is null || !_copVm.CanEditAoi(aoi))
+            return false;
+
+        if (!TacticalEditPolicy.TryResolveEditableAoiShape(aoi.AreaTypeName, out AoiShapeKind shape))
+            return false;
+
+        if (!TryDecodeTacticalId(aoi.IdTacticoHex, out byte[] idBytes))
+            return false;
+
+        bool extracted = WkbAoiDecoder.TryExtractEditableVertices(aoi.WkbGeometry, shape, out var vertices);
+        if (!extracted)
+        {
+            if (shape == AoiShapeKind.Circle)
+            {
+                vertices = [(aoi.CenterLatitude, aoi.CenterLongitude)];
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        EnsureCatalogsLoaded();
+        ClearEditingStateInternal(resetFormFields: false);
+
+        _editingIdBytes = idBytes;
+        _editingMode = DrawingObjectMode.Aoi;
+        _editingAoiShape = shape;
+
+        IsEditing = true;
+        EditingBannerText = $"EDITANDO AOI · {aoi.DisplayTitle} ({aoi.AreaTypeName})";
+        ActiveMode = DrawingObjectMode.Aoi;
+        SelectedAoiShape = shape;
+
+        SelectedAoiClassIndex = FindIndexOrDefault(_aoiClassItems, aoi.ClassName);
+        AoiMinAltText = aoi.MinAlt.ToString("0.##", CultureInfo.InvariantCulture);
+        AoiMaxAltText = aoi.MaxAlt.ToString("0.##", CultureInfo.InvariantCulture);
+        AoiDescription = aoi.Description ?? string.Empty;
+        AoiManualVertexLatText = string.Empty;
+        AoiManualVertexLonText = string.Empty;
+        _aoiVertices.Clear();
+
+        if (shape == AoiShapeKind.Circle)
+        {
+            float effectiveRadiusKm = aoi.RadiusKm > 0f
+                ? aoi.RadiusKm
+                : (float)(ItdlConstants.AoiDefaultCircleRadiusMeters / ItdlConstants.AoiRadiusToMetersMultiplier);
+
+            LatitudeText = vertices[0].Lat.ToString("F6", CultureInfo.InvariantCulture);
+            LongitudeText = vertices[0].Lon.ToString("F6", CultureInfo.InvariantCulture);
+            AoiRadiusKmText = effectiveRadiusKm.ToString("0.###", CultureInfo.InvariantCulture);
+            UpdateAoiVerticesUi();
+            NotifyCirclePreviewIfValid();
+        }
+        else
+        {
+            _aoiVertices.AddRange(vertices);
+            LatitudeText = string.Empty;
+            LongitudeText = string.Empty;
+            UpdateAoiVerticesUi();
+            NotifyDraftAoiPreview();
+        }
+
+        HasError = false;
+        StatusMessage = shape == AoiShapeKind.Circle
+            ? "Ajusta centro, radio o atributos y pulsa ACTUALIZAR AOI (guardado local, sin TX automático)."
+            : "Ajusta los vértices o atributos y pulsa ACTUALIZAR AOI (guardado local, sin TX automático).";
+        return true;
+    }
+
+    public void CancelEditingSilently()
+    {
+        if (MainThread.IsMainThread)
+        {
+            ClearEditingStateInternal(resetFormFields: true);
+        }
+        else
+        {
+            MainThread.BeginInvokeOnMainThread(() => ClearEditingStateInternal(resetFormFields: true));
+        }
+    }
+
+    [RelayCommand]
+    private void CancelEditing()
+    {
+        CancelEditingSilently();
+        EditCancelled?.Invoke();
     }
 
     public void ResetSessionState()
     {
-        _aoiVertices.Clear();
-        IsPickingMapPoint = false;
-        HasError = false;
-        AoiVerticesSummary = "0 vértices marcados.";
-        StatusMessage = "Marca un punto en el mapa o ingresa coordenadas WGS-84.";
-        DraftAoiChanged?.Invoke(SelectedAoiShape, Array.Empty<(double, double)>(), 0f);
+        CancelEditingSilently();
     }
 
     public void ApplyPickedMapCoordinate(double latitude, double longitude)
@@ -307,6 +518,9 @@ public sealed partial class DrawingViewModel : ObservableObject
     [RelayCommand]
     private void SelectMode(string? modeName)
     {
+        if (IsEditing)
+            return;
+
         if (!Enum.TryParse<DrawingObjectMode>(modeName, ignoreCase: true, out var target))
             return;
 
@@ -330,6 +544,10 @@ public sealed partial class DrawingViewModel : ObservableObject
     [RelayCommand]
     private void SelectAoiShape(string? shapeName)
     {
+        // En modo edición se conserva el tipo geométrico original para integridad WKB e ITZAMNÁ
+        if (IsEditing)
+            return;
+
         if (!Enum.TryParse<AoiShapeKind>(shapeName, ignoreCase: true, out var target))
             return;
 
@@ -428,10 +646,31 @@ public sealed partial class DrawingViewModel : ObservableObject
     {
         EnsureCatalogsLoaded();
 
+        bool isEdit = IsEditing;
+        if (isEdit && (_editingMode != DrawingObjectMode.Track || _editingIdBytes is not { Length: ItdlConstants.KeySizeBytes }))
+        {
+            CancelEditingSilently();
+            SetError("Estado de edición reiniciado por seguridad. Reintenta desde la Ficha Táctica.");
+            return;
+        }
+
         string callSign = TrackCallSign.Trim();
         if (string.IsNullOrWhiteSpace(callSign))
         {
             SetError("Ingresa un CallSign o distintivo para la traza.");
+            return;
+        }
+
+        if (callSign.Length > ItdlConstants.MaxTrackCallSignLength)
+        {
+            SetError($"El CallSign no puede exceder {ItdlConstants.MaxTrackCallSignLength} caracteres.");
+            return;
+        }
+
+        string description = TrackDescription.Trim();
+        if (description.Length > ItdlConstants.MaxTacticalDescriptionLength)
+        {
+            SetError($"Las observaciones no pueden exceder {ItdlConstants.MaxTacticalDescriptionLength} caracteres.");
             return;
         }
 
@@ -464,39 +703,64 @@ public sealed partial class DrawingViewModel : ObservableObject
         TacticalCatalogItem dimItem = _trackDimensionItems[SelectedTrackDimensionIndex];
         TacticalCatalogItem classItem = _trackClassItems[SelectedTrackClassIndex];
 
+        if (TacticalEditPolicy.IsLockedTrackClass(classItem.Descripcion))
+        {
+            SetError("Doctrina: la clase UNIDADPROPIA está bloqueada en el editor manual.");
+            return;
+        }
+
         byte[] sourceHash = ResolveManualSourceHash(TacticalCatalogType.FuenteTrack, "MANUAL TRACK");
-        byte[] idBytes = TacticalIdGenerator.GenerateManualId(_itdlController.LocalNameCpa);
+        byte[] idBytes = isEdit
+            ? _editingIdBytes!.ToArray()
+            : TacticalIdGenerator.GenerateManualId(_itdlController.LocalNameCpa);
 
         var track = new TacticalTrack
         {
             IdTactico = ByteString.CopyFrom(idBytes),
-            Mmsi = 0,
+            Mmsi = isEdit ? _editingTrackMmsi : 0,
             TgtRepDesc = ByteString.CopyFrom(sourceHash),
             CatEuroCtl = 0,
             ClassTrack = ByteString.CopyFrom(classItem.HashBytes),
             IdentityTrack = ByteString.CopyFrom(identityItem.HashBytes),
             DimBatTrack = ByteString.CopyFrom(dimItem.HashBytes),
-            Mod1Track = 0,
-            Mod2Track = 0,
-            Mod3Track = 0,
+            Mod1Track = isEdit ? _editingTrackMod1 : 0,
+            Mod2Track = isEdit ? _editingTrackMod2 : 0,
+            Mod3Track = isEdit ? _editingTrackMod3 : 0,
             LatTrack = (float)lat,
             LonTrack = (float)lon,
             AltitudTrack = altitude,
             CursoTrack = course,
             VelTrack = speed,
             CallSignTrack = callSign,
-            DescTrack = TrackDescription.Trim()
+            DescTrack = description
         };
 
-        bool saved = await _copVm.RegisterManualTrackAsync(track);
+        if (_itdlController.LocalIdTactico is { Length: > 0 } localId)
+        {
+            track.IdTacticoRemitente = ByteString.CopyFrom(localId);
+        }
+
+        bool saved = isEdit
+            ? await _copVm.UpdateEditableTrackAsync(track)
+            : await _copVm.RegisterManualTrackAsync(track);
+
         if (!saved)
         {
-            SetError("No se pudo guardar la traza. Verifica la sesión y catálogos.");
+            SetError(isEdit
+                ? "No se pudo actualizar la traza (bloqueada por doctrina o error en base local)."
+                : "No se pudo guardar la traza. Verifica la sesión y catálogos.");
             return;
         }
 
         MainThread.BeginInvokeOnMainThread(() =>
         {
+            if (isEdit)
+            {
+                ClearEditingStateInternal(resetFormFields: true);
+                EditCompleted?.Invoke();
+                return;
+            }
+
             HasError = false;
             StatusMessage = $"Traza '{callSign}' guardada como MANUAL ({identityItem.Descripcion}).";
             TrackCallSign = string.Empty;
@@ -514,10 +778,31 @@ public sealed partial class DrawingViewModel : ObservableObject
     {
         EnsureCatalogsLoaded();
 
+        bool isEdit = IsEditing;
+        if (isEdit && (_editingMode != DrawingObjectMode.Poi || _editingIdBytes is not { Length: ItdlConstants.KeySizeBytes }))
+        {
+            CancelEditingSilently();
+            SetError("Estado de edición reiniciado por seguridad. Reintenta desde la Ficha Táctica.");
+            return;
+        }
+
         string name = PoiName.Trim();
         if (string.IsNullOrWhiteSpace(name))
         {
             SetError("Ingresa un nombre para el POI.");
+            return;
+        }
+
+        if (name.Length > ItdlConstants.MaxPoiNameLength)
+        {
+            SetError($"El nombre del POI no puede exceder {ItdlConstants.MaxPoiNameLength} caracteres.");
+            return;
+        }
+
+        string description = PoiDescription.Trim();
+        if (description.Length > ItdlConstants.MaxTacticalDescriptionLength)
+        {
+            SetError($"La descripción del POI no puede exceder {ItdlConstants.MaxTacticalDescriptionLength} caracteres.");
             return;
         }
 
@@ -541,7 +826,9 @@ public sealed partial class DrawingViewModel : ObservableObject
 
         TacticalCatalogItem poiClassItem = _poiClassItems[SelectedPoiClassIndex];
         byte[] sourceHash = ResolveManualSourceHash(TacticalCatalogType.FuentePoiAoi, "MANUAL");
-        byte[] idBytes = TacticalIdGenerator.GenerateManualId(_itdlController.LocalNameCpa);
+        byte[] idBytes = isEdit
+            ? _editingIdBytes!.ToArray()
+            : TacticalIdGenerator.GenerateManualId(_itdlController.LocalNameCpa);
 
         var poi = new PointOfInterest
         {
@@ -552,18 +839,35 @@ public sealed partial class DrawingViewModel : ObservableObject
             PoiAltitude = altitude,
             PoiSource = ByteString.CopyFrom(sourceHash),
             PoiClass = ByteString.CopyFrom(poiClassItem.HashBytes),
-            PoiDescription = PoiDescription.Trim()
+            PoiDescription = description
         };
 
-        bool saved = await _copVm.RegisterManualPoiAsync(poi);
+        if (_itdlController.LocalIdTactico is { Length: > 0 } localId)
+        {
+            poi.IdTacticoRemitente = ByteString.CopyFrom(localId);
+        }
+
+        bool saved = isEdit
+            ? await _copVm.UpdateEditablePoiAsync(poi)
+            : await _copVm.RegisterManualPoiAsync(poi);
+
         if (!saved)
         {
-            SetError("No se pudo guardar el POI. Verifica la sesión y catálogos.");
+            SetError(isEdit
+                ? "No se pudo actualizar el POI en base local."
+                : "No se pudo guardar el POI. Verifica la sesión y catálogos.");
             return;
         }
 
         MainThread.BeginInvokeOnMainThread(() =>
         {
+            if (isEdit)
+            {
+                ClearEditingStateInternal(resetFormFields: true);
+                EditCompleted?.Invoke();
+                return;
+            }
+
             HasError = false;
             StatusMessage = $"POI '{name}' guardado como MANUAL ({poiClassItem.Descripcion}).";
             PoiName = string.Empty;
@@ -579,6 +883,17 @@ public sealed partial class DrawingViewModel : ObservableObject
     {
         EnsureCatalogsLoaded();
 
+        bool isEdit = IsEditing;
+        if (isEdit &&
+            (_editingMode != DrawingObjectMode.Aoi ||
+             _editingIdBytes is not { Length: ItdlConstants.KeySizeBytes } ||
+             _editingAoiShape != SelectedAoiShape))
+        {
+            CancelEditingSilently();
+            SetError("Estado de edición reiniciado por seguridad. Reintenta desde la Ficha Táctica.");
+            return;
+        }
+
         if (SelectedAoiClassIndex < 0 || SelectedAoiClassIndex >= _aoiClassItems.Count)
         {
             SetError("Selecciona una clasificación de AOI desde el catálogo.");
@@ -589,6 +904,13 @@ public sealed partial class DrawingViewModel : ObservableObject
         if (aoiTypeItem is null)
         {
             SetError("Tipo de geometría AOI no encontrado en catalogs.db.");
+            return;
+        }
+
+        string description = AoiDescription.Trim();
+        if (description.Length > ItdlConstants.MaxTacticalDescriptionLength)
+        {
+            SetError($"La descripción de la AOI no puede exceder {ItdlConstants.MaxTacticalDescriptionLength} caracteres.");
             return;
         }
 
@@ -643,7 +965,9 @@ public sealed partial class DrawingViewModel : ObservableObject
 
         TacticalCatalogItem aoiClassItem = _aoiClassItems[SelectedAoiClassIndex];
         byte[] sourceHash = ResolveManualSourceHash(TacticalCatalogType.FuentePoiAoi, "MANUAL");
-        byte[] idBytes = TacticalIdGenerator.GenerateManualId(_itdlController.LocalNameCpa);
+        byte[] idBytes = isEdit
+            ? _editingIdBytes!.ToArray()
+            : TacticalIdGenerator.GenerateManualId(_itdlController.LocalNameCpa);
 
         var aoi = new AreaOfInterest
         {
@@ -655,19 +979,36 @@ public sealed partial class DrawingViewModel : ObservableObject
             Radius = radiusKm,
             AoiSource = ByteString.CopyFrom(sourceHash),
             AoiClass = ByteString.CopyFrom(aoiClassItem.HashBytes),
-            AoiDescription = AoiDescription.Trim(),
+            AoiDescription = description,
             AoiAreaType = ByteString.CopyFrom(aoiTypeItem.HashBytes)
         };
 
-        bool saved = await _copVm.RegisterManualAoiAsync(aoi);
+        if (_itdlController.LocalIdTactico is { Length: > 0 } localId)
+        {
+            aoi.IdTacticoRemitente = ByteString.CopyFrom(localId);
+        }
+
+        bool saved = isEdit
+            ? await _copVm.UpdateEditableAoiAsync(aoi)
+            : await _copVm.RegisterManualAoiAsync(aoi);
+
         if (!saved)
         {
-            SetError("No se pudo guardar la AOI. Verifica la sesión y los catálogos.");
+            SetError(isEdit
+                ? "No se pudo actualizar la AOI (tipo no editable o error en base local)."
+                : "No se pudo guardar la AOI. Verifica la sesión y los catálogos.");
             return;
         }
 
         MainThread.BeginInvokeOnMainThread(() =>
         {
+            if (isEdit)
+            {
+                ClearEditingStateInternal(resetFormFields: true);
+                EditCompleted?.Invoke();
+                return;
+            }
+
             _aoiVertices.Clear();
             UpdateAoiVerticesUi();
             DraftAoiChanged?.Invoke(SelectedAoiShape, Array.Empty<(double, double)>(), 0f);
@@ -831,6 +1172,82 @@ public sealed partial class DrawingViewModel : ObservableObject
         {
             target.Add(item.Descripcion);
         }
+    }
+
+    private void ClearEditingStateInternal(bool resetFormFields)
+    {
+        _editingIdBytes = null;
+        _editingMode = null;
+        _editingAoiShape = null;
+        _editingTrackMmsi = 0;
+        _editingTrackMod1 = 0;
+        _editingTrackMod2 = 0;
+        _editingTrackMod3 = 0;
+
+        IsEditing = false;
+        EditingBannerText = string.Empty;
+        IsPickingMapPoint = false;
+        HasError = false;
+
+        if (!resetFormFields)
+            return;
+
+        _aoiVertices.Clear();
+        LatitudeText = string.Empty;
+        LongitudeText = string.Empty;
+        TrackCallSign = string.Empty;
+        TrackAltitudeText = "0";
+        TrackCourseText = "0";
+        TrackSpeedText = "0";
+        TrackDescription = string.Empty;
+        PoiName = string.Empty;
+        PoiAltitudeText = "0";
+        PoiDescription = string.Empty;
+        AoiRadiusKmText = "0.500";
+        AoiMinAltText = "0";
+        AoiMaxAltText = "0";
+        AoiDescription = string.Empty;
+        AoiManualVertexLatText = string.Empty;
+        AoiManualVertexLonText = string.Empty;
+        AoiVerticesSummary = "0 vértices marcados.";
+        StatusMessage = "Marca un punto en el mapa o ingresa coordenadas WGS-84.";
+        DraftAoiChanged?.Invoke(SelectedAoiShape, Array.Empty<(double, double)>(), 0f);
+    }
+
+    private static bool TryDecodeTacticalId(string? idTacticoHex, out byte[] idBytes)
+    {
+        idBytes = [];
+        if (string.IsNullOrWhiteSpace(idTacticoHex))
+            return false;
+
+        try
+        {
+            byte[] parsed = Convert.FromHexString(idTacticoHex.Trim());
+            if (parsed.Length != ItdlConstants.KeySizeBytes)
+                return false;
+
+            idBytes = parsed;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static int FindIndexOrDefault(IReadOnlyList<TacticalCatalogItem> items, string? description)
+    {
+        if (items.Count == 0)
+            return -1;
+
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            int idx = FindIndex(items, description.Trim());
+            if (idx >= 0)
+                return idx;
+        }
+
+        return 0;
     }
 
     private static int FindIndex(IReadOnlyList<TacticalCatalogItem> items, string description)

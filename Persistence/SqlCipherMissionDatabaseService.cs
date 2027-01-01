@@ -443,6 +443,99 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         }
     }
 
+    public async Task<bool> UpsertEditableTrackAsync(TacticalTrack track, string? localIpHost = null)
+    {
+        SQLiteAsyncConnection? conn = _connection;
+        if (conn is null || track is null || track.IdTactico.IsEmpty)
+            return false;
+
+        byte[] idBytes = track.IdTactico.ToByteArray();
+        string idHex = Convert.ToHexString(idBytes);
+        long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        try
+        {
+            TrackHistoryEntity? latest = await conn.Table<TrackHistoryEntity>()
+                .Where(t => t.IdTacticoHex == idHex)
+                .OrderByDescending(t => t.Id)
+                .FirstOrDefaultAsync()
+                .ConfigureAwait(false);
+
+            // Candado defensivo en BD: nunca sobrescribir registros de posición propia (IsLocal)
+            if (latest is { IsLocal: true })
+            {
+                _logService.Log("DB-WARN", "Edición bloqueada en BD: el id_tactico corresponde a posición propia.");
+                return false;
+            }
+
+            if (latest is not null)
+            {
+                latest.IdTactico = idBytes;
+                latest.Mmsi = track.Mmsi;
+                latest.TgtRepDesc = track.TgtRepDesc.ToByteArray();
+                latest.CatEuroCtl = track.CatEuroCtl;
+                latest.ClassTrack = track.ClassTrack.ToByteArray();
+                latest.IdentityTrack = track.IdentityTrack.ToByteArray();
+                latest.DimBatTrack = track.DimBatTrack.ToByteArray();
+                latest.Mod1Track = track.Mod1Track;
+                latest.Mod2Track = track.Mod2Track;
+                latest.Mod3Track = track.Mod3Track;
+                latest.LatTrack = track.LatTrack;
+                latest.LonTrack = track.LonTrack;
+                latest.AltitudTrack = track.AltitudTrack;
+                latest.CursoTrack = track.CursoTrack;
+                latest.VelTrack = track.VelTrack;
+                latest.CallSignTrack = track.CallSignTrack ?? string.Empty;
+                latest.DescTrack = track.DescTrack ?? string.Empty;
+                latest.SenderIp = localIpHost ?? string.Empty;
+                latest.IdTacticoRemisor = track.IdTacticoRemitente.IsEmpty ? null : track.IdTacticoRemitente.ToByteArray();
+                latest.IsLocal = false;
+                latest.IsManual = true;
+                latest.IsTransmitted = false;
+                latest.ReceivedUtcMs = nowUtcMs;
+
+                await conn.UpdateAsync(latest).ConfigureAwait(false);
+                return true;
+            }
+
+            var entity = new TrackHistoryEntity
+            {
+                IdTacticoHex = idHex,
+                IdTactico = idBytes,
+                Mmsi = track.Mmsi,
+                TgtRepDesc = track.TgtRepDesc.ToByteArray(),
+                CatEuroCtl = track.CatEuroCtl,
+                ClassTrack = track.ClassTrack.ToByteArray(),
+                IdentityTrack = track.IdentityTrack.ToByteArray(),
+                DimBatTrack = track.DimBatTrack.ToByteArray(),
+                Mod1Track = track.Mod1Track,
+                Mod2Track = track.Mod2Track,
+                Mod3Track = track.Mod3Track,
+                LatTrack = track.LatTrack,
+                LonTrack = track.LonTrack,
+                AltitudTrack = track.AltitudTrack,
+                CursoTrack = track.CursoTrack,
+                VelTrack = track.VelTrack,
+                CallSignTrack = track.CallSignTrack ?? string.Empty,
+                DescTrack = track.DescTrack ?? string.Empty,
+                SenderIp = localIpHost ?? string.Empty,
+                IdTacticoRemisor = track.IdTacticoRemitente.IsEmpty ? null : track.IdTacticoRemitente.ToByteArray(),
+                IsLocal = false,
+                IsManual = true,
+                IsTransmitted = false,
+                ReceivedUtcMs = nowUtcMs
+            };
+
+            await conn.InsertAsync(entity).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logService.Log("DB-ERR", $"Error actualizando track editable: {ex.Message}");
+            return false;
+        }
+    }
+
     public async Task<IReadOnlyList<TrackHistoryEntity>> GetLatestTracksAsync()
     {
         SQLiteAsyncConnection? conn = _connection;
@@ -718,7 +811,7 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         try
         {
             await conn.ExecuteAsync(
-                "UPDATE tracks_history SET is_transmitted = 1 WHERE id_tactico_hex = ? AND is_manual = 1;",
+                "UPDATE tracks_history SET is_transmitted = 1 WHERE id_tactico_hex = ? AND is_local = 0;",
                 idTacticoHex).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -736,7 +829,7 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         try
         {
             await conn.ExecuteAsync(
-                "UPDATE pois SET is_transmitted = 1 WHERE id_tactico_hex = ? AND is_manual = 1;",
+                "UPDATE pois SET is_transmitted = 1 WHERE id_tactico_hex = ?;",
                 idTacticoHex).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -754,7 +847,7 @@ public sealed class SqlCipherMissionDatabaseService : IMissionDatabaseService
         try
         {
             await conn.ExecuteAsync(
-                "UPDATE aois SET is_transmitted = 1 WHERE id_tactico_hex = ? AND is_manual = 1;",
+                "UPDATE aois SET is_transmitted = 1 WHERE id_tactico_hex = ?;",
                 idTacticoHex).ConfigureAwait(false);
         }
         catch (Exception ex)

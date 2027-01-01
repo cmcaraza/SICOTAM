@@ -35,6 +35,62 @@ public enum AoiShapeKind
     Polyline
 }
 
+/// <summary>
+/// Política doctrinal centralizada de Fase 6 (doble barrera UI + ViewModel/BD).
+/// </summary>
+public static class TacticalEditPolicy
+{
+    public const string LockedTrackClassName = "UNIDADPROPIA";
+
+    /// <summary>
+    /// Única clase de traza bloqueada en el editor y contra edición manual.
+    /// </summary>
+    public static bool IsLockedTrackClass(string? className) =>
+        !string.IsNullOrWhiteSpace(className) &&
+        string.Equals(className.Trim(), LockedTrackClassName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Bloquea edición exclusivamente a: (1) IsOwnUnit, (2) id_tactico presente en Mapa 3
+    /// (Plan CSV / IPlanComnsRegistry) y (3) trazas con clase UNIDADPROPIA.
+    /// Las demás trazas externas permanecen editables (incluyendo reclasificación entre
+    /// DESCONOCIDO, NEUTRAL, HOSTIL, ENEMIGO y AMIGO).
+    /// </summary>
+    public static bool IsEditableTrack(bool isOwnUnit, string? className, bool existsInPlanRegistry) =>
+        !isOwnUnit && !existsInPlanRegistry && !IsLockedTrackClass(className);
+
+    /// <summary>
+    /// Solo son editables AOIs de tipo CÍRCULO, POLÍGONO y POLILÍNEA (nunca RECTÁNGULO).
+    /// </summary>
+    public static bool TryResolveEditableAoiShape(string? areaTypeName, out AoiShapeKind shape)
+    {
+        string normalized = (areaTypeName ?? string.Empty).Trim().ToUpperInvariant();
+        switch (normalized)
+        {
+            case "CIRCULO":
+            case "CÍRCULO":
+                shape = AoiShapeKind.Circle;
+                return true;
+
+            case "POLIGONO":
+            case "POLÍGONO":
+                shape = AoiShapeKind.Polygon;
+                return true;
+
+            case "POLILINEA":
+            case "POLILÍNEA":
+                shape = AoiShapeKind.Polyline;
+                return true;
+
+            default:
+                shape = AoiShapeKind.Circle;
+                return false;
+        }
+    }
+
+    public static bool IsEditableAoiType(string? areaTypeName) =>
+        TryResolveEditableAoiShape(areaTypeName, out _);
+}
+
 public sealed record CopTrackItem(
     string IdTacticoHex,
     string CallSign,
@@ -101,6 +157,8 @@ public sealed record CopPoiItem(
     public string SourceBadge => IsManual
         ? (IsTransmitted ? "MANUAL · TX" : "MANUAL")
         : "ITDL";
+
+    public bool CanEdit => true;
 }
 
 public sealed record CopAoiItem(
@@ -128,6 +186,8 @@ public sealed record CopAoiItem(
     public string SourceBadge => IsManual
         ? (IsTransmitted ? "MANUAL · TX" : "MANUAL")
         : "ITDL";
+
+    public bool CanEdit => TacticalEditPolicy.IsEditableAoiType(AreaTypeName);
 }
 
 public sealed record TacticalSelectionCard(
@@ -145,7 +205,8 @@ public sealed record TacticalSelectionCard(
     bool CanShowTrail,
     string AuthorLine = "",
     bool IsOwnUnit = false,
-    bool CanConfirmRx = false)
+    bool CanConfirmRx = false,
+    bool CanEdit = false)
 {
     public bool HasAuthor => !string.IsNullOrWhiteSpace(AuthorLine);
 }

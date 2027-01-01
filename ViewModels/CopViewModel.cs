@@ -49,6 +49,9 @@ public sealed partial class CopViewModel : ObservableObject
     public event Action<IReadOnlyList<(double Lon, double Lat)>>? OwnTrailChanged;
     public event Action<double, double>? CenterOnCoordinatesRequested;
     public event Action? MapLabelsVisibilityChanged;
+    public event Action<CopTrackItem>? EditTrackRequested;
+    public event Action<CopPoiItem>? EditPoiRequested;
+    public event Action<CopAoiItem>? EditAoiRequested;
 
     [ObservableProperty]
     private string _copSummaryText = "COP: 0T · 0P · 0A";
@@ -138,6 +141,23 @@ public sealed partial class CopViewModel : ObservableObject
     public IReadOnlyCollection<CopTrackItem> GetTracksSnapshot() => _tracksById.Values.ToArray();
     public IReadOnlyCollection<CopPoiItem> GetPoisSnapshot() => _poisById.Values.ToArray();
     public IReadOnlyCollection<CopAoiItem> GetAoisSnapshot() => _aoisById.Values.ToArray();
+
+    public bool IsTrackInPlanRegistry(string? idTacticoHex) =>
+        !string.IsNullOrWhiteSpace(idTacticoHex) &&
+        _planRegistry.GetNodeByIdTacticoHex(idTacticoHex) is not null;
+
+    public bool CanEditTrack(CopTrackItem? track)
+    {
+        if (track is null || string.IsNullOrWhiteSpace(track.IdTacticoHex))
+            return false;
+
+        bool isOwn = track.IsOwnUnit || IsOwnTrackId(track.IdTacticoHex);
+        bool existsInPlan = IsTrackInPlanRegistry(track.IdTacticoHex);
+        return TacticalEditPolicy.IsEditableTrack(isOwn, track.ClassName, existsInPlan);
+    }
+
+    public bool CanEditAoi(CopAoiItem? aoi) =>
+        aoi is not null && !string.IsNullOrWhiteSpace(aoi.IdTacticoHex) && aoi.CanEdit;
 
     public IReadOnlyList<(double Lon, double Lat)> GetOwnTrailSnapshot()
     {
@@ -434,6 +454,14 @@ public sealed partial class CopViewModel : ObservableObject
             return false;
         }
 
+        if (TacticalEditPolicy.IsLockedTrackClass(resolved.TrackClass.Descripcion))
+            return false;
+
+        if (track.IdTacticoRemitente.IsEmpty && _itdlController.LocalIdTactico is { Length: > 0 } localId)
+        {
+            track.IdTacticoRemitente = ByteString.CopyFrom(localId);
+        }
+
         string idHex = Convert.ToHexString(track.IdTactico.Span);
         var (_, accentHex, isFriendly) = TacticalSymbologyFactory.ResolveTrackColors(
             resolved.Identity.Descripcion,
@@ -488,6 +516,11 @@ public sealed partial class CopViewModel : ObservableObject
         if (!_catalogService.TryValidatePoiCatalogs(poi.PoiClass.Span, out var poiClass) || poiClass is null)
             return false;
 
+        if (poi.IdTacticoRemitente.IsEmpty && _itdlController.LocalIdTactico is { Length: > 0 } localId)
+        {
+            poi.IdTacticoRemitente = ByteString.CopyFrom(localId);
+        }
+
         string idHex = Convert.ToHexString(poi.IdTactico.Span);
         var (_, accentHex) = TacticalSymbologyFactory.ResolvePoiColors(poiClass.Descripcion);
 
@@ -541,6 +574,11 @@ public sealed partial class CopViewModel : ObservableObject
             return false;
         }
 
+        if (aoi.IdTacticoRemitente.IsEmpty && _itdlController.LocalIdTactico is { Length: > 0 } localId)
+        {
+            aoi.IdTacticoRemitente = ByteString.CopyFrom(localId);
+        }
+
         byte[] wkbBytes = aoi.AoiCoordPoligon.ToByteArray();
         DecodedAoiGeometry? decoded = WkbAoiDecoder.Decode(wkbBytes, aoiType.Descripcion, aoi.Radius);
         if (decoded is null)
@@ -586,6 +624,233 @@ public sealed partial class CopViewModel : ObservableObject
         CenterOnCoordinatesRequested?.Invoke(item.CenterLatitude, item.CenterLongitude);
 
         _logService.Log("MANUAL", $"AOI creada localmente ({aoiClass.Descripcion} / {aoiType.Descripcion})");
+        return true;
+    }
+
+    // ==================== EDICIÓN / UPSERT TÁCTICO EN CAMPO (FASE 6) ====================
+
+    public async Task<bool> UpdateEditableTrackAsync(TacticalTrack track)
+    {
+        if (track is null || track.IdTactico.Length != ItdlConstants.KeySizeBytes)
+            return false;
+
+        string idHex = Convert.ToHexString(track.IdTactico.Span);
+
+        // Doble barrera doctrinal: bloquear IsOwnUnit, Mapa 3 (Plan CSV) y clase UNIDADPROPIA
+        if (IsOwnTrackId(idHex) || IsTrackInPlanRegistry(idHex))
+            return false;
+
+        if (!_tracksById.TryGetValue(idHex, out CopTrackItem? existing) || !CanEditTrack(existing))
+            return false;
+
+        if (!_catalogService.TryValidateTrackCatalogs(
+                track.DimBatTrack.Span,
+                track.IdentityTrack.Span,
+                track.ClassTrack.Span,
+                out var resolved) || resolved is null)
+        {
+            return false;
+        }
+
+        if (TacticalEditPolicy.IsLockedTrackClass(resolved.TrackClass.Descripcion))
+            return false;
+
+        // Preservar metadatos no expuestos en el formulario si existían en la traza original
+        TrackHistoryEntity? existingEntity = await _missionDb.GetLatestTrackByIdAsync(idHex).ConfigureAwait(false);
+        if (existingEntity is { IsLocal: true })
+            return false;
+
+        if (existingEntity is not null && track.CatEuroCtl == 0 && existingEntity.CatEuroCtl != 0)
+        {
+            track.CatEuroCtl = existingEntity.CatEuroCtl;
+        }
+
+        if (_itdlController.LocalIdTactico is { Length: > 0 } localId)
+        {
+            track.IdTacticoRemitente = ByteString.CopyFrom(localId);
+        }
+
+        bool persisted = await _missionDb.UpsertEditableTrackAsync(track, _itdlController.LocalActiveIp).ConfigureAwait(false);
+        if (!persisted)
+            return false;
+
+        var (_, accentHex, isFriendly) = TacticalSymbologyFactory.ResolveTrackColors(
+            resolved.Identity.Descripcion,
+            resolved.TrackClass.Descripcion);
+
+        string senderName = ResolveAuthorName(
+            track.IdTacticoRemitente.Span,
+            _itdlController.LocalActiveIp,
+            isManual: true,
+            isOwnUnit: false);
+
+        var updated = new CopTrackItem(
+            idHex,
+            track.CallSignTrack ?? string.Empty,
+            resolved.Identity.Descripcion,
+            resolved.TrackClass.Descripcion,
+            resolved.DimBat.Descripcion,
+            track.LatTrack,
+            track.LonTrack,
+            track.AltitudTrack,
+            track.CursoTrack,
+            track.VelTrack,
+            track.Mmsi,
+            track.Mod1Track,
+            track.Mod2Track,
+            track.Mod3Track,
+            track.DescTrack ?? string.Empty,
+            accentHex,
+            isFriendly,
+            IsRestored: false,
+            IsManual: true,
+            IsTransmitted: false,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            SenderName: senderName);
+
+        _tracksById[idHex] = updated;
+        RefreshUiCollections();
+        TracksChanged?.Invoke();
+        CenterOnCoordinatesRequested?.Invoke(updated.Latitude, updated.Longitude);
+        ShowTrackCard(updated);
+
+        _logService.Log("EDIT", $"Traza '{updated.DisplayTitle}' actualizada en local ({resolved.Identity.Descripcion} / {resolved.DimBat.Descripcion}) — lista para TX ITDL");
+        ShowTxFeedback($"✓ Traza '{updated.DisplayTitle}' actualizada en local. Usa TX ITDL para retransmitir.", isError: false);
+        return true;
+    }
+
+    public async Task<bool> UpdateEditablePoiAsync(PointOfInterest poi)
+    {
+        if (poi is null || poi.IdTactico.Length != ItdlConstants.KeySizeBytes)
+            return false;
+
+        string idHex = Convert.ToHexString(poi.IdTactico.Span);
+        if (!_poisById.ContainsKey(idHex))
+            return false;
+
+        if (!_catalogService.TryValidatePoiCatalogs(poi.PoiClass.Span, out var poiClass) || poiClass is null)
+            return false;
+
+        if (_itdlController.LocalIdTactico is { Length: > 0 } localId)
+        {
+            poi.IdTacticoRemitente = ByteString.CopyFrom(localId);
+        }
+
+        await _missionDb.UpsertPoiAsync(
+            poi,
+            _itdlController.LocalActiveIp ?? string.Empty,
+            isManual: true,
+            isTransmitted: false).ConfigureAwait(false);
+
+        var (_, accentHex) = TacticalSymbologyFactory.ResolvePoiColors(poiClass.Descripcion);
+        string senderName = ResolveAuthorName(
+            poi.IdTacticoRemitente.Span,
+            _itdlController.LocalActiveIp,
+            isManual: true,
+            isOwnUnit: false);
+
+        var updated = new CopPoiItem(
+            idHex,
+            poi.PoiName ?? string.Empty,
+            poiClass.Descripcion,
+            poi.PoiLatitude,
+            poi.PoiLongitude,
+            poi.PoiAltitude,
+            poi.PoiDescription ?? string.Empty,
+            accentHex,
+            IsRestored: false,
+            IsManual: true,
+            IsTransmitted: false,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            SenderName: senderName);
+
+        _poisById[idHex] = updated;
+        RefreshUiCollections();
+        PoisChanged?.Invoke();
+        CenterOnCoordinatesRequested?.Invoke(updated.Latitude, updated.Longitude);
+        ShowPoiCard(updated);
+
+        _logService.Log("EDIT", $"POI '{updated.DisplayTitle}' actualizado en local ({poiClass.Descripcion}) — listo para TX ITDL");
+        ShowTxFeedback($"✓ POI '{updated.DisplayTitle}' actualizado en local. Usa TX ITDL para retransmitir.", isError: false);
+        return true;
+    }
+
+    public async Task<bool> UpdateEditableAoiAsync(AreaOfInterest aoi)
+    {
+        if (aoi is null || aoi.IdTactico.Length != ItdlConstants.KeySizeBytes)
+            return false;
+
+        string idHex = Convert.ToHexString(aoi.IdTactico.Span);
+        if (!_aoisById.TryGetValue(idHex, out CopAoiItem? existing) || !CanEditAoi(existing))
+            return false;
+
+        if (!_catalogService.TryValidateAoiCatalogs(
+                aoi.AoiClass.Span,
+                aoi.AoiAreaType.Span,
+                out var aoiClass,
+                out var aoiType) || aoiClass is null || aoiType is null)
+        {
+            return false;
+        }
+
+        // Doble barrera: solo CÍRCULO, POLÍGONO o POLILÍNEA y sin cambiar el tipo geométrico original
+        if (!TacticalEditPolicy.TryResolveEditableAoiShape(existing.AreaTypeName, out AoiShapeKind existingShape) ||
+            !TacticalEditPolicy.TryResolveEditableAoiShape(aoiType.Descripcion, out AoiShapeKind nextShape) ||
+            existingShape != nextShape)
+        {
+            return false;
+        }
+
+        byte[] wkbBytes = aoi.AoiCoordPoligon.ToByteArray();
+        DecodedAoiGeometry? decoded = WkbAoiDecoder.Decode(wkbBytes, aoiType.Descripcion, aoi.Radius);
+        if (decoded is null)
+            return false;
+
+        if (_itdlController.LocalIdTactico is { Length: > 0 } localId)
+        {
+            aoi.IdTacticoRemitente = ByteString.CopyFrom(localId);
+        }
+
+        await _missionDb.UpsertAoiAsync(
+            aoi,
+            _itdlController.LocalActiveIp ?? string.Empty,
+            isManual: true,
+            isTransmitted: false).ConfigureAwait(false);
+
+        var (_, _, accentHex) = TacticalSymbologyFactory.ResolveAoiColors(aoiClass.Descripcion);
+        string senderName = ResolveAuthorName(
+            aoi.IdTacticoRemitente.Span,
+            _itdlController.LocalActiveIp,
+            isManual: true,
+            isOwnUnit: false);
+
+        var updated = new CopAoiItem(
+            idHex,
+            aoiClass.Descripcion,
+            aoiType.Descripcion,
+            aoi.AoiPoints,
+            aoi.AoiMinAlt,
+            aoi.AoiMaxAlt,
+            aoi.Radius,
+            wkbBytes,
+            decoded.CenterLatitude,
+            decoded.CenterLongitude,
+            aoi.AoiDescription ?? string.Empty,
+            accentHex,
+            IsRestored: false,
+            IsManual: true,
+            IsTransmitted: false,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            SenderName: senderName);
+
+        _aoisById[idHex] = updated;
+        RefreshUiCollections();
+        AoisChanged?.Invoke();
+        CenterOnCoordinatesRequested?.Invoke(updated.CenterLatitude, updated.CenterLongitude);
+        ShowAoiCard(updated);
+
+        _logService.Log("EDIT", $"AOI '{updated.DisplayTitle}' ({aoiType.Descripcion}) actualizada en local — lista para TX ITDL");
+        ShowTxFeedback($"✓ AOI '{updated.DisplayTitle}' actualizada en local. Usa TX ITDL para retransmitir.", isError: false);
         return true;
     }
 
@@ -1038,6 +1303,60 @@ public sealed partial class CopViewModel : ObservableObject
             isError: !sent);
     }
 
+    [RelayCommand]
+    private void EditSelectedObject()
+    {
+        if (SelectedObject is not { CanEdit: true } current)
+            return;
+
+        RequestEditById(current.Kind, current.IdTacticoHex);
+    }
+
+    private void RequestEditById(TacticalObjectKind kind, string idHex)
+    {
+        if (string.IsNullOrWhiteSpace(idHex))
+            return;
+
+        switch (kind)
+        {
+            case TacticalObjectKind.Track:
+                if (!_tracksById.TryGetValue(idHex, out CopTrackItem? track) || !CanEditTrack(track))
+                {
+                    ShowTxFeedback("✕ Traza bloqueada contra edición (unidad propia / Plan CSV).", isError: true);
+                    return;
+                }
+
+                IsSummaryPanelOpen = false;
+                IsRadialMenuOpen = false;
+                SelectedObject = null;
+                EditTrackRequested?.Invoke(track);
+                break;
+
+            case TacticalObjectKind.Poi:
+                if (!_poisById.TryGetValue(idHex, out CopPoiItem? poi))
+                    return;
+
+                IsSummaryPanelOpen = false;
+                IsRadialMenuOpen = false;
+                SelectedObject = null;
+                EditPoiRequested?.Invoke(poi);
+                break;
+
+            case TacticalObjectKind.Aoi:
+                if (!_aoisById.TryGetValue(idHex, out CopAoiItem? aoi) || !CanEditAoi(aoi))
+                {
+                    ShowTxFeedback("✕ Solo las AOIs CÍRCULO, POLÍGONO y POLILÍNEA son editables.", isError: true);
+                    return;
+                }
+
+                IsSummaryPanelOpen = false;
+                IsRadialMenuOpen = false;
+                SelectedObject = null;
+                EditAoiRequested?.Invoke(aoi);
+                break;
+        }
+    }
+
     // ==================== COMANDOS DEL RESUMEN COP Y BOTÓN ⋮ ====================
 
     [RelayCommand]
@@ -1131,17 +1450,32 @@ public sealed partial class CopViewModel : ObservableObject
             return;
         }
 
+        const string editOpt = "Editar objeto";
         string txOpt = track.IsTransmitted ? "Reenviar por ITDL" : "Enviar por ITDL";
-        string? action = await _navigationService.ShowActionSheetAsync(
-            track.DisplayTitle,
-            "Cancelar",
-            txOpt,
-            "Ver detalles",
-            "Centrar en mapa");
+        bool canEdit = CanEditTrack(track);
+
+        string? action = canEdit
+            ? await _navigationService.ShowActionSheetAsync(
+                track.DisplayTitle,
+                "Cancelar",
+                txOpt,
+                editOpt,
+                "Ver detalles",
+                "Centrar en mapa")
+            : await _navigationService.ShowActionSheetAsync(
+                track.DisplayTitle,
+                "Cancelar",
+                txOpt,
+                "Ver detalles",
+                "Centrar en mapa");
 
         if (action == txOpt)
         {
             await TransmitObjectByIdAsync(TacticalObjectKind.Track, track.IdTacticoHex);
+        }
+        else if (action == editOpt && canEdit)
+        {
+            RequestEditById(TacticalObjectKind.Track, track.IdTacticoHex);
         }
         else if (action == "Ver detalles")
         {
@@ -1161,17 +1495,23 @@ public sealed partial class CopViewModel : ObservableObject
         if (poi is null)
             return;
 
+        const string editOpt = "Editar objeto";
         string txOpt = poi.IsTransmitted ? "Reenviar por ITDL" : "Enviar por ITDL";
         string? action = await _navigationService.ShowActionSheetAsync(
             poi.DisplayTitle,
             "Cancelar",
             txOpt,
+            editOpt,
             "Ver detalles",
             "Centrar en mapa");
 
         if (action == txOpt)
         {
             await TransmitObjectByIdAsync(TacticalObjectKind.Poi, poi.IdTacticoHex);
+        }
+        else if (action == editOpt)
+        {
+            RequestEditById(TacticalObjectKind.Poi, poi.IdTacticoHex);
         }
         else if (action == "Ver detalles")
         {
@@ -1191,17 +1531,32 @@ public sealed partial class CopViewModel : ObservableObject
         if (aoi is null)
             return;
 
+        const string editOpt = "Editar objeto";
         string txOpt = aoi.IsTransmitted ? "Reenviar por ITDL" : "Enviar por ITDL";
-        string? action = await _navigationService.ShowActionSheetAsync(
-            aoi.DisplayTitle,
-            "Cancelar",
-            txOpt,
-            "Ver detalles",
-            "Centrar en mapa");
+        bool canEdit = CanEditAoi(aoi);
+
+        string? action = canEdit
+            ? await _navigationService.ShowActionSheetAsync(
+                aoi.DisplayTitle,
+                "Cancelar",
+                txOpt,
+                editOpt,
+                "Ver detalles",
+                "Centrar en mapa")
+            : await _navigationService.ShowActionSheetAsync(
+                aoi.DisplayTitle,
+                "Cancelar",
+                txOpt,
+                "Ver detalles",
+                "Centrar en mapa");
 
         if (action == txOpt)
         {
             await TransmitObjectByIdAsync(TacticalObjectKind.Aoi, aoi.IdTacticoHex);
+        }
+        else if (action == editOpt && canEdit)
+        {
+            RequestEditById(TacticalObjectKind.Aoi, aoi.IdTacticoHex);
         }
         else if (action == "Ver detalles")
         {
@@ -1548,6 +1903,12 @@ public sealed partial class CopViewModel : ObservableObject
 
         RefreshUiCollections();
         PoisChanged?.Invoke();
+
+        if (SelectedObject is { Kind: TacticalObjectKind.Poi } sel &&
+            string.Equals(sel.IdTacticoHex, idHex, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowPoiCard(item);
+        }
     }
 
     private void OnAoiReceived(AreaOfInterest aoi, string senderIp)
@@ -1605,6 +1966,12 @@ public sealed partial class CopViewModel : ObservableObject
 
         RefreshUiCollections();
         AoisChanged?.Invoke();
+
+        if (SelectedObject is { Kind: TacticalObjectKind.Aoi } sel &&
+            string.Equals(sel.IdTacticoHex, idHex, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowAoiCard(item);
+        }
     }
 
     // ==================== FICHAS TÁCTICAS Y AUXILIARES ====================
@@ -1643,7 +2010,8 @@ public sealed partial class CopViewModel : ObservableObject
             CanShowTrail: true,
             AuthorLine: authorLine,
             IsOwnUnit: track.IsOwnUnit,
-            CanConfirmRx: !track.IsOwnUnit && !track.IsManual);
+            CanConfirmRx: !track.IsOwnUnit && !track.IsManual,
+            CanEdit: CanEditTrack(track));
 
         MainThread.BeginInvokeOnMainThread(() =>
         {
@@ -1685,7 +2053,8 @@ public sealed partial class CopViewModel : ObservableObject
             CanShowTrail: false,
             AuthorLine: authorLine,
             IsOwnUnit: false,
-            CanConfirmRx: !poi.IsManual);
+            CanConfirmRx: !poi.IsManual,
+            CanEdit: poi.CanEdit);
 
         MainThread.BeginInvokeOnMainThread(() =>
         {
@@ -1701,9 +2070,10 @@ public sealed partial class CopViewModel : ObservableObject
         string telemetry;
         if (aoi.RadiusKm > 0)
         {
+            double radiusMeters = aoi.RadiusKm * ItdlConstants.AoiRadiusToMetersMultiplier;
             string radiusLabel = aoi.RadiusKm >= 1.0f
                 ? $"{aoi.RadiusKm:0.##} km"
-                : $"{aoi.RadiusKm * 1000f:0.#} m";
+                : $"{radiusMeters:0.#} m";
 
             telemetry = $"ALT: {aoi.MinAlt:F0}-{aoi.MaxAlt:F0} ft  ·  RADIO: {radiusLabel}";
         }
@@ -1731,7 +2101,8 @@ public sealed partial class CopViewModel : ObservableObject
             CanShowTrail: false,
             AuthorLine: authorLine,
             IsOwnUnit: false,
-            CanConfirmRx: !aoi.IsManual);
+            CanConfirmRx: !aoi.IsManual,
+            CanEdit: CanEditAoi(aoi));
 
         MainThread.BeginInvokeOnMainThread(() =>
         {
