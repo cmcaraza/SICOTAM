@@ -35,11 +35,24 @@
                                     <Setter Property="BackgroundColor" Value="#1E3A8A" />
                                     <Setter Property="Stroke" Value="#60A5FA" />
                                 </DataTrigger>
+                                <DataTrigger TargetType="Border" Binding="{Binding IsHybridLinkSelected}" Value="True">
+                                    <Setter Property="BackgroundColor" Value="#7C2D12" />
+                                    <Setter Property="Stroke" Value="#FB923C" />
+                                </DataTrigger>
                             </Border.Triggers>
                             <Label Text="{Binding HudModeBadge}"
                                    TextColor="#BBF7D0"
                                    FontSize="10"
-                                   FontAttributes="Bold" />
+                                   FontAttributes="Bold">
+                                <Label.Triggers>
+                                    <DataTrigger TargetType="Label" Binding="{Binding IsWanOnlySelected}" Value="True">
+                                        <Setter Property="TextColor" Value="#DBEAFE" />
+                                    </DataTrigger>
+                                    <DataTrigger TargetType="Label" Binding="{Binding IsHybridLinkSelected}" Value="True">
+                                        <Setter Property="TextColor" Value="#FFEDD5" />
+                                    </DataTrigger>
+                                </Label.Triggers>
+                            </Label>
                         </Border>
 
                         <Label Text="{Binding HudFolio, StringFormat='FOLIO: {0}'}"
@@ -163,22 +176,37 @@
                    FontAttributes="Bold" />
         </Border>
 
-        <!-- CAPA 1D: Alerta operativa pérdida de latido COT WAN (> 20 s, sin failover automático) -->
-        <Border VerticalOptions="Start"
-                HorizontalOptions="Fill"
-                Margin="8,66,8,0"
-                Padding="10,6"
-                BackgroundColor="#F27F1D1D"
-                Stroke="#F87171"
-                StrokeThickness="1.2"
-                StrokeShape="RoundRectangle 8"
-                InputTransparent="True"
-                IsVisible="{Binding HasCotHeartbeatAlert}">
-            <Label Text="{Binding CotHeartbeatAlertText}"
-                   TextColor="#FEF2F2"
-                   FontSize="11"
-                   FontAttributes="Bold" />
-        </Border>
+        <!-- CAPA 1D: Alertas operativas de enlace (Doble Pasarela RF + Pérdida latido COT WAN) -->
+        <VerticalStackLayout VerticalOptions="Start"
+                             HorizontalOptions="Fill"
+                             Margin="8,66,8,0"
+                             Spacing="4"
+                             InputTransparent="True"
+                             IsVisible="{Binding HasAnyLinkAlert}">
+            <Border Padding="10,6"
+                    BackgroundColor="#F27C2D12"
+                    Stroke="#FB923C"
+                    StrokeThickness="1.2"
+                    StrokeShape="RoundRectangle 8"
+                    IsVisible="{Binding HasDualGatewayAlert}">
+                <Label Text="{Binding DualGatewayAlertText}"
+                       TextColor="#FFEDD5"
+                       FontSize="11"
+                       FontAttributes="Bold" />
+            </Border>
+
+            <Border Padding="10,6"
+                    BackgroundColor="#F27F1D1D"
+                    Stroke="#F87171"
+                    StrokeThickness="1.2"
+                    StrokeShape="RoundRectangle 8"
+                    IsVisible="{Binding HasCotHeartbeatAlert}">
+                <Label Text="{Binding CotHeartbeatAlertText}"
+                       TextColor="#FEF2F2"
+                       FontSize="11"
+                       FontAttributes="Bold" />
+            </Border>
+        </VerticalStackLayout>
 
         <!-- CAPA 2: Píldora inferior izquierda de coordenadas GPS -->
         <Border VerticalOptions="End"
@@ -1412,6 +1440,18 @@
                                 <Label Text="{Binding HudModeBadge, StringFormat='Modo activo: {0}'}"
                                        TextColor="#38BDF8"
                                        FontSize="12" />
+                                <Border Margin="0,4,0,0"
+                                        Padding="8,6"
+                                        BackgroundColor="#0F172A"
+                                        Stroke="#FB923C"
+                                        StrokeThickness="1"
+                                        StrokeShape="RoundRectangle 6"
+                                        IsVisible="{Binding IsHybridLinkSelected}">
+                                    <Label Text="{Binding GatewayLinkDetailText}"
+                                           TextColor="#FFEDD5"
+                                           FontSize="11"
+                                           FontAttributes="Bold" />
+                                </Border>
                                 <Button Text="⚙ AJUSTES DE RED (EN CALIENTE)"
                                         Command="{Binding OpenSettingsCommand}"
                                         Margin="0,6,0,0"
@@ -1435,6 +1475,19 @@
                                        TextColor="#94A3B8"
                                        FontSize="11"
                                        FontAttributes="Bold" />
+
+                                <Border Padding="8,6"
+                                        BackgroundColor="#431407"
+                                        Stroke="#FB923C"
+                                        StrokeThickness="1"
+                                        StrokeShape="RoundRectangle 6"
+                                        IsVisible="{Binding HasDualGatewayAlert}">
+                                    <Label Text="{Binding DualGatewayAlertText}"
+                                           TextColor="#FFEDD5"
+                                           FontSize="11"
+                                           FontAttributes="Bold" />
+                                </Border>
+
                                 <Grid ColumnDefinitions="*, *, *" ColumnSpacing="6">
                                     <Button Grid.Column="0"
                                             Text="RF"

@@ -13,8 +13,14 @@ public interface IItdlController : IDisposable
     event Action<AreaOfInterest, string>? AoiReceived;
     event Action<string, TacticalChat>? ChatSent;
     event Action<bool, string?>? CotHeartbeatAlertChanged; // (isLost, alertMessage)
+    event Action<bool, string?>? DualGatewayAlertChanged { add { } remove { } } // (isDetected, alertMessage)
 
     bool IsRunning { get; }
+    bool IsRfRunning => IsRunning && ActiveLinkMode != ItdlLinkMode.Wan;
+    bool IsWanRunning => IsRunning && ActiveLinkMode != ItdlLinkMode.Rf;
+    bool IsGatewayActive => ActiveLinkMode == ItdlLinkMode.RfWan && IsRfRunning && IsWanRunning;
+    bool IsDualGatewayDetected => false;
+    string? DualGatewayAlertMessage => null;
     bool IsBftTransmitting { get; }
     ItdlLinkMode ActiveLinkMode { get; }
     int ActiveWanHubIndex { get; }

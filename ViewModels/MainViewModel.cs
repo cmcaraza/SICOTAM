@@ -108,10 +108,21 @@ public sealed partial class MainViewModel : ObservableObject
     private string _tailscaleActionMessage = "Usa Conectar VPN o abre Tailscale si Android restringe el intent.";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAnyLinkAlert))]
     private bool _hasCotHeartbeatAlert;
 
     [ObservableProperty]
     private string _cotHeartbeatAlertText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAnyLinkAlert))]
+    private bool _hasDualGatewayAlert;
+
+    [ObservableProperty]
+    private string _dualGatewayAlertText = string.Empty;
+
+    [ObservableProperty]
+    private string _gatewayLinkDetailText = string.Empty;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsInternalGpsSelected))]
@@ -156,6 +167,7 @@ public sealed partial class MainViewModel : ObservableObject
     public bool IsRfOnlySelected => SelectedLinkMode == "RF";
     public bool IsWanOnlySelected => SelectedLinkMode == "WAN";
     public bool IsHybridLinkSelected => SelectedLinkMode == "RF+WAN";
+    public bool HasAnyLinkAlert => HasCotHeartbeatAlert || HasDualGatewayAlert;
     public bool IsCotPrimarySelected => ActiveWanHubIndex == 1;
     public bool IsCotSecondarySelected => ActiveWanHubIndex == 2;
     public bool IsExternalGpsAllowed => !IsWanOnlySelected;
@@ -168,7 +180,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         "RF" => "Solo RF: Multicast UDP (:5005) sobre Wi-Fi táctico (Harris ANW2C).",
         "WAN" => "Solo WAN: Unicast cifrado (:5006) por Tailscale hacia el COT seleccionado (Harris :10011 detenido).",
-        "RF+WAN" => "Pasarela RF + WAN: Doble socket simultáneo (reservado para Fase 5).",
+        "RF+WAN" => "Pasarela RF + WAN: Doble socket simultáneo (:5005 RF + :5006 Tailscale) con Split Horizon, caché IV (12 B / 10 s) y Harris NMEA (:10011) disponible.",
         _ => string.Empty
     };
 
@@ -238,6 +250,7 @@ public sealed partial class MainViewModel : ObservableObject
         backgroundService.TaskRemoved += OnAndroidTaskRemoved;
         _itdlController.StatusChanged += OnItdlStatusChanged;
         _itdlController.CotHeartbeatAlertChanged += OnCotHeartbeatAlertChanged;
+        _itdlController.DualGatewayAlertChanged += OnDualGatewayAlertChanged;
         _wanMonitor.WanStateChanged += OnWanStateChanged;
         _planRegistry.PlanUpdated += _ => RefreshWanHubButtons();
         DrawingVm.MapPickModeChanged += OnDrawingMapPickModeChanged;
@@ -309,7 +322,7 @@ public sealed partial class MainViewModel : ObservableObject
             await MapVm.StartTrackingAsync();
 
             await _itdlController.StartAsync();
-            if (_itdlController.ActiveLinkMode == ItdlLinkMode.Rf)
+            if (_itdlController.ActiveLinkMode != ItdlLinkMode.Wan)
             {
                 await _harrisNmeaListener.StartAsync();
             }
@@ -354,10 +367,19 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (mode == "RF+WAN")
         {
-            _logService.Log("ENLACE", "Modo Pasarela RF + WAN reservado para Fase 5.");
-            await _navigationService.ShowMessageAsync(
-                "Pasarela RF + WAN (Fase 5)",
-                "La operación simultánea RF + WAN (pasarela táctica con Split Horizon y caché IV) se activará en la Fase 5.");
+            SelectedLinkMode = "RF+WAN";
+            HudModeBadge = "RF+WAN";
+            HasCotHeartbeatAlert = false;
+            CotHeartbeatAlertText = string.Empty;
+
+            // En RF + WAN el radio Harris permanece conectado: mantener :10011 y GPS Externo disponibles
+            RefreshWanHubButtons();
+            await _itdlController.SetLinkModeAsync(ItdlLinkMode.RfWan);
+            await _harrisNmeaListener.StartAsync();
+            _wanMonitor.RefreshNow();
+            RefreshWanUiState();
+            RefreshMissionSummary();
+            SyncBftUiState();
             return;
         }
 
@@ -365,6 +387,8 @@ public sealed partial class MainViewModel : ObservableObject
         {
             SelectedLinkMode = "WAN";
             HudModeBadge = "WAN";
+            HasDualGatewayAlert = false;
+            DualGatewayAlertText = string.Empty;
 
             // Doctrina v2.0.0: en Solo WAN detener Harris (:10011) y forzar GPS Interno
             _harrisNmeaListener.Stop();
@@ -546,15 +570,28 @@ public sealed partial class MainViewModel : ObservableObject
                 return;
             }
 
-            string localIp = _itdlController.LocalActiveIp ?? string.Empty;
-            bool isWanMode = _itdlController.ActiveLinkMode == ItdlLinkMode.Wan;
-            var localMatch = string.IsNullOrWhiteSpace(localIp)
-                ? null
-                : loadResult.Nodes.FirstOrDefault(n =>
-                    string.Equals(isWanMode ? n.IpWan : n.IpHost, localIp, StringComparison.OrdinalIgnoreCase));
+            ItdlLinkMode currentMode = _itdlController.ActiveLinkMode;
+            TacticalNode? localMatch = currentMode switch
+            {
+                ItdlLinkMode.Wan => string.IsNullOrWhiteSpace(_itdlController.LocalIpWan)
+                    ? null
+                    : loadResult.Nodes.FirstOrDefault(n =>
+                        string.Equals(n.IpWan, _itdlController.LocalIpWan, StringComparison.OrdinalIgnoreCase)),
+                ItdlLinkMode.RfWan => loadResult.Nodes.FirstOrDefault(n =>
+                    (!string.IsNullOrWhiteSpace(_itdlController.LocalIpHost) &&
+                     string.Equals(n.IpHost, _itdlController.LocalIpHost, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(_itdlController.LocalIpWan) &&
+                     string.Equals(n.IpWan, _itdlController.LocalIpWan, StringComparison.OrdinalIgnoreCase))),
+                _ => string.IsNullOrWhiteSpace(_itdlController.LocalIpHost)
+                    ? null
+                    : loadResult.Nodes.FirstOrDefault(n =>
+                        string.Equals(n.IpHost, _itdlController.LocalIpHost, StringComparison.OrdinalIgnoreCase))
+            };
 
             string identityLine = localMatch is not null
-                ? $"Identidad local: {localMatch.NameCpa} ({(isWanMode ? localMatch.IpWan : localMatch.IpHost)})"
+                ? (currentMode == ItdlLinkMode.RfWan
+                    ? $"Identidad local: {localMatch.NameCpa} (RF: {localMatch.IpHost} | WAN: {(string.IsNullOrWhiteSpace(localMatch.IpWan) ? "N/A" : localMatch.IpWan)})"
+                    : $"Identidad local: {localMatch.NameCpa} ({(currentMode == ItdlLinkMode.Wan ? localMatch.IpWan : localMatch.IpHost)})")
                 : "Aviso: la IP actual no aparece en este plan (el enlace quedará en espera).";
 
             bool confirmed = await _navigationService.ShowConfirmationAsync(
@@ -643,6 +680,10 @@ public sealed partial class MainViewModel : ObservableObject
             DrawingVm.ResetSessionState();
             await _missionDb.CloseAsync();
             LogVm.ClearSessionState();
+            HasCotHeartbeatAlert = false;
+            CotHeartbeatAlertText = string.Empty;
+            HasDualGatewayAlert = false;
+            DualGatewayAlertText = string.Empty;
             Interlocked.Exchange(ref _itdlInitialized, 0);
             ActivePanel = TacticalPanel.None;
             _navigationService.NavigateToStartPage();
@@ -678,6 +719,10 @@ public sealed partial class MainViewModel : ObservableObject
             await _missionDb.PurgeActiveMissionAsync();
             _planRegistry.ClearPlan();
             LogVm.ClearSessionState();
+            HasCotHeartbeatAlert = false;
+            CotHeartbeatAlertText = string.Empty;
+            HasDualGatewayAlert = false;
+            DualGatewayAlertText = string.Empty;
             Interlocked.Exchange(ref _itdlInitialized, 0);
             ActivePanel = TacticalPanel.None;
             _navigationService.NavigateToStartPage();
@@ -833,6 +878,17 @@ public sealed partial class MainViewModel : ObservableObject
         });
     }
 
+    private void OnDualGatewayAlertChanged(bool isDetected, string? alertMessage)
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            HasDualGatewayAlert = isDetected;
+            DualGatewayAlertText = isDetected
+                ? (alertMessage ?? "⚠ DOBLE PASARELA RF DETECTADA — Coordinar relevo manual.")
+                : string.Empty;
+        });
+    }
+
     private void RefreshWanUiState()
     {
         bool active = _wanMonitor.IsVpnActive && _wanMonitor.LocalWanIp is not null;
@@ -904,11 +960,36 @@ public sealed partial class MainViewModel : ObservableObject
             ? $"{_itdlController.LocalNameCpa} ({_itdlController.LocalActiveIp})"
             : "Detectando...";
 
-        string linkStatus = _itdlController.IsRunning
-            ? (_itdlController.ActiveLinkMode == ItdlLinkMode.Wan
+        string linkStatus = _itdlController.ActiveLinkMode switch
+        {
+            ItdlLinkMode.Wan => _itdlController.IsWanRunning
                 ? $"WAN -> {_itdlController.ActiveCotName ?? "COT"}"
-                : "ITDL RF ACTIVO")
-            : "EN ESPERA";
+                : "WAN EN ESPERA",
+            ItdlLinkMode.RfWan => _itdlController.IsGatewayActive
+                ? $"GW ACTIVA <-> {_itdlController.ActiveCotName ?? "COT"}"
+                : (_itdlController.IsRfRunning
+                    ? "GW DEGRADADA (SOLO RF)"
+                    : (_itdlController.IsWanRunning
+                        ? $"GW DEGRADADA (SOLO WAN -> {_itdlController.ActiveCotName ?? "COT"})"
+                        : "GW EN ESPERA (RF / WAN)")),
+            _ => _itdlController.IsRfRunning ? "ITDL RF ACTIVO" : "EN ESPERA"
+        };
+
+        string gatewayDetail = string.Empty;
+        if (_itdlController.ActiveLinkMode == ItdlLinkMode.RfWan)
+        {
+            string rfState = _itdlController.IsRfRunning
+                ? $"RF :5005 ACTIVO ({_itdlController.LocalIpHost})"
+                : "RF :5005 EN ESPERA";
+            string wanState = _itdlController.IsWanRunning
+                ? $"WAN :5006 ACTIVO ({_itdlController.LocalIpWan} -> {_itdlController.ActiveCotName ?? "COT"})"
+                : "WAN :5006 EN ESPERA";
+            string bridgeState = _itdlController.IsGatewayActive
+                ? "PUENTEO RF ↔ WAN ACTIVO [GATEWAY ON]"
+                : "PUENTEO EN PAUSA [GATEWAY OFF]";
+            gatewayDetail = $"{rfState}\n{wanState}\n{bridgeState}";
+        }
+
         string planFile = string.IsNullOrWhiteSpace(_planRegistry.ActivePlanFileName)
             ? "--"
             : _planRegistry.ActivePlanFileName;
@@ -920,6 +1001,7 @@ public sealed partial class MainViewModel : ObservableObject
             HudFolio = folio;
             HudIdentity = identity;
             HudLinkStatus = linkStatus;
+            GatewayLinkDetailText = gatewayDetail;
             ActivePlanFileName = planFile;
             RegisteredNodesCount = nodeCount;
             MissionSummaryText = summary;

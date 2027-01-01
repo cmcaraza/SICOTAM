@@ -49,7 +49,6 @@ public sealed partial class LogViewModel : ObservableObject
         _logService.EntryAdded += OnLogEntryAdded;
         _logService.Cleared += OnLogCleared;
 
-        _itdlController.StatusChanged += OnStatusChanged;
         _itdlController.HeartbeatReceived += OnHeartbeatReceived;
         _itdlController.ChatReceived += OnChatReceived;
         _itdlController.TrackReceived += OnTrackReceived;
@@ -124,9 +123,6 @@ public sealed partial class LogViewModel : ObservableObject
     {
         MainThread.BeginInvokeOnMainThread(() => Entries.Clear());
     }
-
-    private void OnStatusChanged(string status) =>
-        _logService.Log("ITDL", status);
 
     private void OnHeartbeatReceived(string nameCpa, string senderIp, byte[] idTactico)
     {
