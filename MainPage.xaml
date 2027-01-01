@@ -586,12 +586,54 @@
                 <ScrollView Grid.Row="1" IsVisible="{Binding IsDrawingPanelOpen}">
                     <VerticalStackLayout Spacing="10">
 
-                        <!-- Selector de tipo de objeto táctico -->
-                        <Grid ColumnDefinitions="*, *, *" ColumnSpacing="6">
+                        <!-- Banner visible únicamente en modo edición táctica (Fase 6) -->
+                        <Border Padding="10,8"
+                                BackgroundColor="#451A03"
+                                Stroke="#F59E0B"
+                                StrokeThickness="1.2"
+                                StrokeShape="RoundRectangle 8"
+                                IsVisible="{Binding DrawingVm.IsEditing}">
+                            <Grid ColumnDefinitions="*, Auto" ColumnSpacing="8">
+                                <VerticalStackLayout Grid.Column="0" Spacing="2" VerticalOptions="Center">
+                                    <Label Text="{Binding DrawingVm.EditingBannerText}"
+                                           TextColor="#FEF3C7"
+                                           FontSize="11"
+                                           FontAttributes="Bold"
+                                           LineBreakMode="TailTruncation" />
+                                    <Label Text="Conserva el ID táctico original (UPSERT local sin TX automático)."
+                                           TextColor="#FDE68A"
+                                           FontSize="10" />
+                                </VerticalStackLayout>
+                                <Button Grid.Column="1"
+                                        Text="CANCELAR"
+                                        Command="{Binding DrawingVm.CancelEditingCommand}"
+                                        BackgroundColor="#7F1D1D"
+                                        BorderColor="#F87171"
+                                        BorderWidth="1"
+                                        TextColor="#FEE2E2"
+                                        FontSize="10"
+                                        FontAttributes="Bold"
+                                        HeightRequest="32"
+                                        Padding="10,0"
+                                        CornerRadius="6"
+                                        VerticalOptions="Center" />
+                            </Grid>
+                        </Border>
+
+                        <!-- Selector de tipo de objeto táctico (bloqueado durante edición) -->
+                        <Grid ColumnDefinitions="*, *, *"
+                              ColumnSpacing="6"
+                              IsEnabled="{Binding DrawingVm.CanSwitchObjectMode}">
+                            <Grid.Triggers>
+                                <DataTrigger TargetType="Grid" Binding="{Binding DrawingVm.IsEditing}" Value="True">
+                                    <Setter Property="Opacity" Value="0.55" />
+                                </DataTrigger>
+                            </Grid.Triggers>
                             <Button Grid.Column="0"
                                     Text="TRAZA"
                                     Command="{Binding DrawingVm.SelectModeCommand}"
                                     CommandParameter="Track"
+                                    IsEnabled="{Binding DrawingVm.CanSwitchObjectMode}"
                                     HeightRequest="36"
                                     FontSize="11"
                                     FontAttributes="Bold"
@@ -610,6 +652,7 @@
                                     Text="POI"
                                     Command="{Binding DrawingVm.SelectModeCommand}"
                                     CommandParameter="Poi"
+                                    IsEnabled="{Binding DrawingVm.CanSwitchObjectMode}"
                                     HeightRequest="36"
                                     FontSize="11"
                                     FontAttributes="Bold"
@@ -628,6 +671,7 @@
                                     Text="AOI"
                                     Command="{Binding DrawingVm.SelectModeCommand}"
                                     CommandParameter="Aoi"
+                                    IsEnabled="{Binding DrawingVm.CanSwitchObjectMode}"
                                     HeightRequest="36"
                                     FontSize="11"
                                     FontAttributes="Bold"
@@ -693,6 +737,7 @@
                                 <VerticalStackLayout Spacing="8">
                                     <Label Text="CALLSIGN / DISTINTIVO" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
                                     <Entry Text="{Binding DrawingVm.TrackCallSign}"
+                                           MaxLength="150"
                                            Placeholder="Ej. HALCON-01 / HOSTIL-1"
                                            PlaceholderColor="#64748B"
                                            TextColor="White"
@@ -754,6 +799,7 @@
 
                                     <Label Text="OBSERVACIONES" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
                                     <Entry Text="{Binding DrawingVm.TrackDescription}"
+                                           MaxLength="250"
                                            Placeholder="Descripción táctica breve..."
                                            PlaceholderColor="#64748B"
                                            TextColor="White"
@@ -762,7 +808,7 @@
                                 </VerticalStackLayout>
                             </Border>
 
-                            <Button Text="GUARDAR TRAZA (MANUAL)"
+                            <Button Text="{Binding DrawingVm.SaveTrackButtonText}"
                                     Command="{Binding DrawingVm.SaveManualTrackCommand}"
                                     BackgroundColor="#166534"
                                     TextColor="White"
@@ -781,6 +827,7 @@
                                 <VerticalStackLayout Spacing="8">
                                     <Label Text="NOMBRE DEL POI" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
                                     <Entry Text="{Binding DrawingVm.PoiName}"
+                                           MaxLength="50"
                                            Placeholder="Ej. BLOQUEO NORTE / HELIPUERTO"
                                            PlaceholderColor="#64748B"
                                            TextColor="White"
@@ -808,6 +855,7 @@
 
                                     <Label Text="DESCRIPCIÓN" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
                                     <Entry Text="{Binding DrawingVm.PoiDescription}"
+                                           MaxLength="250"
                                            Placeholder="Detalles del punto de interés..."
                                            PlaceholderColor="#64748B"
                                            TextColor="White"
@@ -816,7 +864,7 @@
                                 </VerticalStackLayout>
                             </Border>
 
-                            <Button Text="GUARDAR POI (MANUAL)"
+                            <Button Text="{Binding DrawingVm.SavePoiButtonText}"
                                     Command="{Binding DrawingVm.SaveManualPoiCommand}"
                                     BackgroundColor="#B45309"
                                     TextColor="White"
@@ -829,12 +877,20 @@
                         <!-- FORMULARIO C: AOI MANUAL (CÍRCULO, POLÍGONO, POLILÍNEA) -->
                         <VerticalStackLayout Spacing="8" IsVisible="{Binding DrawingVm.IsAoiMode}">
 
-                            <!-- Selector de geometría permitida (SIN rectángulo) -->
-                            <Grid ColumnDefinitions="*, *, *" ColumnSpacing="6">
+                            <!-- Selector de geometría permitida (SIN rectángulo; bloqueado durante edición) -->
+                            <Grid ColumnDefinitions="*, *, *"
+                                  ColumnSpacing="6"
+                                  IsEnabled="{Binding DrawingVm.CanSwitchAoiShape}">
+                                <Grid.Triggers>
+                                    <DataTrigger TargetType="Grid" Binding="{Binding DrawingVm.IsEditing}" Value="True">
+                                        <Setter Property="Opacity" Value="0.55" />
+                                    </DataTrigger>
+                                </Grid.Triggers>
                                 <Button Grid.Column="0"
                                         Text="CÍRCULO"
                                         Command="{Binding DrawingVm.SelectAoiShapeCommand}"
                                         CommandParameter="Circle"
+                                        IsEnabled="{Binding DrawingVm.CanSwitchAoiShape}"
                                         HeightRequest="34"
                                         FontSize="10"
                                         FontAttributes="Bold"
@@ -853,6 +909,7 @@
                                         Text="POLÍGONO"
                                         Command="{Binding DrawingVm.SelectAoiShapeCommand}"
                                         CommandParameter="Polygon"
+                                        IsEnabled="{Binding DrawingVm.CanSwitchAoiShape}"
                                         HeightRequest="34"
                                         FontSize="10"
                                         FontAttributes="Bold"
@@ -871,6 +928,7 @@
                                         Text="POLILÍNEA"
                                         Command="{Binding DrawingVm.SelectAoiShapeCommand}"
                                         CommandParameter="Polyline"
+                                        IsEnabled="{Binding DrawingVm.CanSwitchAoiShape}"
                                         HeightRequest="34"
                                         FontSize="10"
                                         FontAttributes="Bold"
@@ -1055,6 +1113,7 @@
 
                                     <Label Text="DESCRIPCIÓN" TextColor="#94A3B8" FontSize="10" FontAttributes="Bold" />
                                     <Entry Text="{Binding DrawingVm.AoiDescription}"
+                                           MaxLength="250"
                                            Placeholder="Detalles del área de interés..."
                                            PlaceholderColor="#64748B"
                                            TextColor="White"
@@ -1063,7 +1122,7 @@
                                 </VerticalStackLayout>
                             </Border>
 
-                            <Button Text="GUARDAR AOI (MANUAL)"
+                            <Button Text="{Binding DrawingVm.SaveAoiButtonText}"
                                     Command="{Binding DrawingVm.SaveManualAoiCommand}"
                                     BackgroundColor="#991B1B"
                                     TextColor="White"
@@ -2117,7 +2176,7 @@
                 StrokeThickness="1.3"
                 StrokeShape="RoundRectangle 10"
                 IsVisible="{Binding CopVm.HasSelectedObject}">
-            <Grid RowDefinitions="Auto, Auto, Auto, Auto" RowSpacing="4">
+            <Grid RowDefinitions="Auto, Auto, Auto, Auto, Auto" RowSpacing="4">
                 <Grid Grid.Row="0" ColumnDefinitions="*, Auto" ColumnSpacing="8">
                     <VerticalStackLayout Grid.Column="0" Spacing="1">
                         <Label Text="{Binding CopVm.SelectedObject.Title}"
@@ -2165,16 +2224,20 @@
                        TextColor="#CBD5E1"
                        FontSize="11" />
 
-                <Grid Grid.Row="3" ColumnDefinitions="*, Auto" ColumnSpacing="8" Margin="0,4,0,0">
-                    <Label Grid.Column="0"
-                           Text="{Binding CopVm.SelectedObject.Description}"
-                           TextColor="#E2E8F0"
-                           FontSize="12"
-                           MaxLines="3"
-                           LineBreakMode="TailTruncation"
-                           VerticalOptions="Center" />
+                <Label Grid.Row="3"
+                       Text="{Binding CopVm.SelectedObject.Description}"
+                       TextColor="#E2E8F0"
+                       FontSize="12"
+                       MaxLines="3"
+                       LineBreakMode="TailTruncation"
+                       Margin="0,2,0,0" />
 
-                    <HorizontalStackLayout Grid.Column="1" Spacing="6" VerticalOptions="Center">
+                <ScrollView Grid.Row="4"
+                            Orientation="Horizontal"
+                            HorizontalScrollBarVisibility="Never"
+                            HorizontalOptions="End"
+                            Margin="0,4,0,0">
+                    <HorizontalStackLayout Spacing="6" VerticalOptions="Center">
                         <Button Text="HIST."
                                 Command="{Binding CopVm.ToggleActiveTrackTrailCommand}"
                                 IsVisible="{Binding CopVm.SelectedObject.CanShowTrail}"
@@ -2194,6 +2257,19 @@
                                 </DataTrigger>
                             </Button.Triggers>
                         </Button>
+
+                        <Button Text="EDITAR"
+                                Command="{Binding CopVm.EditSelectedObjectCommand}"
+                                IsVisible="{Binding CopVm.SelectedObject.CanEdit}"
+                                HeightRequest="32"
+                                Padding="10,0"
+                                FontSize="11"
+                                FontAttributes="Bold"
+                                CornerRadius="6"
+                                BackgroundColor="#92400E"
+                                BorderColor="#F59E0B"
+                                BorderWidth="1"
+                                TextColor="#FEF3C7" />
 
                         <Button Text="+ POI"
                                 Command="{Binding CopVm.CreateQuickPoiAtOwnPositionCommand}"
@@ -2242,7 +2318,7 @@
                             </Button.Triggers>
                         </Button>
                     </HorizontalStackLayout>
-                </Grid>
+                </ScrollView>
             </Grid>
         </Border>
 

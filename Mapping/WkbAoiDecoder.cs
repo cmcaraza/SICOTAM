@@ -1,5 +1,6 @@
 ﻿using Mapsui.Projections;
 using NetTopologySuite.IO;
+using SICOTAM.Models;
 using SICOTAM.Protocol;
 using NtsCoordinate = NetTopologySuite.Geometries.Coordinate;
 using NtsGeometry = NetTopologySuite.Geometries.Geometry;
@@ -22,6 +23,69 @@ public static class WkbAoiDecoder
     // Factor centralizado en ItdlConstants para validación cruzada en compuerta RF contra ITZAMNÁ.
     private const double RadiusToMetersMultiplier = ItdlConstants.AoiRadiusToMetersMultiplier;
     private const int CircleSegments = ItdlConstants.AoiCircleSegments;
+
+    public static bool TryExtractEditableVertices(
+        byte[]? wkbBytes,
+        AoiShapeKind shape,
+        out List<(double Lat, double Lon)> vertices)
+    {
+        vertices = [];
+
+        if (wkbBytes is not { Length: >= 5 })
+            return false;
+
+        NtsGeometry? rawWgs84 = TryReadWkb(wkbBytes);
+        if (rawWgs84 is null || rawWgs84.IsEmpty)
+            return false;
+
+        List<(double Lon, double Lat)> rawPoints = ExtractLonLatPoints(rawWgs84);
+        if (rawPoints.Count == 0)
+            return false;
+
+        var cleaned = new List<(double Lat, double Lon)>(rawPoints.Count);
+        foreach (var pt in rawPoints)
+        {
+            if (cleaned.Count == 0 ||
+                Math.Abs(cleaned[^1].Lat - pt.Lat) > 1e-7 ||
+                Math.Abs(cleaned[^1].Lon - pt.Lon) > 1e-7)
+            {
+                cleaned.Add((pt.Lat, pt.Lon));
+            }
+        }
+
+        switch (shape)
+        {
+            case AoiShapeKind.Circle:
+                if (cleaned.Count < 1)
+                    return false;
+                vertices = [cleaned[0]];
+                return true;
+
+            case AoiShapeKind.Polyline:
+                if (cleaned.Count < 2)
+                    return false;
+                vertices = cleaned;
+                return true;
+
+            case AoiShapeKind.Polygon:
+                // Eliminar vértice de cierre duplicado (anillos OGC estándar) antes de precargar en el editor
+                if (cleaned.Count > 1 &&
+                    Math.Abs(cleaned[0].Lat - cleaned[^1].Lat) <= 1e-7 &&
+                    Math.Abs(cleaned[0].Lon - cleaned[^1].Lon) <= 1e-7)
+                {
+                    cleaned.RemoveAt(cleaned.Count - 1);
+                }
+
+                if (cleaned.Count < 3)
+                    return false;
+
+                vertices = cleaned;
+                return true;
+
+            default:
+                return false;
+        }
+    }
 
     public static DecodedAoiGeometry? Decode(byte[]? wkbBytes, string areaTypeName, float radiusKm)
     {

@@ -254,6 +254,11 @@ public sealed partial class MainViewModel : ObservableObject
         _wanMonitor.WanStateChanged += OnWanStateChanged;
         _planRegistry.PlanUpdated += _ => RefreshWanHubButtons();
         DrawingVm.MapPickModeChanged += OnDrawingMapPickModeChanged;
+        DrawingVm.EditCompleted += OnDrawingEditClosed;
+        DrawingVm.EditCancelled += OnDrawingEditClosed;
+        CopVm.EditTrackRequested += OnEditTrackRequested;
+        CopVm.EditPoiRequested += OnEditPoiRequested;
+        CopVm.EditAoiRequested += OnEditAoiRequested;
         _harrisNmeaListener.PositionDecoded += OnHarrisNmeaPositionDecoded;
         MapVm.PositionReceived += OnLocalPositionReceived;
         _bftService.StateChanged += SyncBftUiState;
@@ -262,6 +267,11 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnActivePanelChanged(TacticalPanel value)
     {
         ChatVm.SetPanelOpen(value == TacticalPanel.Chat);
+        bool isTemporaryHideForMapPick = value == TacticalPanel.None && DrawingVm.IsPickingMapPoint;
+        if (value != TacticalPanel.Drawing && DrawingVm.IsEditing && !isTemporaryHideForMapPick)
+        {
+            DrawingVm.CancelEditingSilently();
+        }
         if (value == TacticalPanel.Drawing)
         {
             DrawingVm.EnsureCatalogsLoaded();
@@ -837,6 +847,53 @@ public sealed partial class MainViewModel : ObservableObject
         MainThread.BeginInvokeOnMainThread(() =>
         {
             ActivePanel = isPicking ? TacticalPanel.None : TacticalPanel.Drawing;
+        });
+    }
+
+    private void OnEditTrackRequested(CopTrackItem track)
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            if (DrawingVm.BeginEditTrack(track))
+            {
+                IsMenuExpanded = false;
+                ActivePanel = TacticalPanel.Drawing;
+            }
+        });
+    }
+
+    private void OnEditPoiRequested(CopPoiItem poi)
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            if (DrawingVm.BeginEditPoi(poi))
+            {
+                IsMenuExpanded = false;
+                ActivePanel = TacticalPanel.Drawing;
+            }
+        });
+    }
+
+    private void OnEditAoiRequested(CopAoiItem aoi)
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            if (DrawingVm.BeginEditAoi(aoi))
+            {
+                IsMenuExpanded = false;
+                ActivePanel = TacticalPanel.Drawing;
+            }
+        });
+    }
+
+    private void OnDrawingEditClosed()
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            if (ActivePanel == TacticalPanel.Drawing)
+            {
+                ActivePanel = TacticalPanel.None;
+            }
         });
     }
 
