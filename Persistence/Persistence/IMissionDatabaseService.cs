@@ -35,6 +35,7 @@ public interface IMissionDatabaseService
 
     Task<bool> SaveRemoteTrackIfDueAsync(TacticalTrack track, string senderIp);
     Task<bool> SaveManualTrackAsync(TacticalTrack track, string? localIpHost = null);
+    Task<bool> UpsertEditableTrackAsync(TacticalTrack track, string? localIpHost = null);
     Task<IReadOnlyList<TrackHistoryEntity>> GetLatestTracksAsync();
     Task<IReadOnlyList<TrackHistoryEntity>> GetTrackTrailAsync(string idTacticoHex, int maxPoints = 0);
     Task<IReadOnlyList<TrackHistoryEntity>> GetOwnRouteTrailAsync(int maxPoints = 0);
