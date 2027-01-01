@@ -30,6 +30,12 @@
                                 Stroke="#22C55E"
                                 StrokeThickness="1"
                                 StrokeShape="RoundRectangle 4">
+                            <Border.Triggers>
+                                <DataTrigger TargetType="Border" Binding="{Binding IsWanOnlySelected}" Value="True">
+                                    <Setter Property="BackgroundColor" Value="#1E3A8A" />
+                                    <Setter Property="Stroke" Value="#60A5FA" />
+                                </DataTrigger>
+                            </Border.Triggers>
                             <Label Text="{Binding HudModeBadge}"
                                    TextColor="#BBF7D0"
                                    FontSize="10"
@@ -153,6 +159,23 @@
             </Border.Triggers>
             <Label Text="{Binding CopVm.TxFeedbackMessage}"
                    TextColor="White"
+                   FontSize="11"
+                   FontAttributes="Bold" />
+        </Border>
+
+        <!-- CAPA 1D: Alerta operativa pérdida de latido COT WAN (> 20 s, sin failover automático) -->
+        <Border VerticalOptions="Start"
+                HorizontalOptions="Fill"
+                Margin="8,66,8,0"
+                Padding="10,6"
+                BackgroundColor="#F27F1D1D"
+                Stroke="#F87171"
+                StrokeThickness="1.2"
+                StrokeShape="RoundRectangle 8"
+                InputTransparent="True"
+                IsVisible="{Binding HasCotHeartbeatAlert}">
+            <Label Text="{Binding CotHeartbeatAlertText}"
+                   TextColor="#FEF2F2"
                    FontSize="11"
                    FontAttributes="Bold" />
         </Border>
@@ -389,7 +412,7 @@
 
                 <!-- 1. PANEL CHAT TÁCTICO (EXCLUSIVO PARA MENSAJERÍA) -->
                 <Grid Grid.Row="1"
-                      RowDefinitions="Auto, *, Auto"
+                      RowDefinitions="Auto, *, Auto, Auto"
                       RowSpacing="8"
                       IsVisible="{Binding IsChatPanelOpen}">
                     <Button Grid.Row="0"
@@ -431,7 +454,87 @@
                         </CollectionView.ItemTemplate>
                     </CollectionView>
 
-                    <Grid Grid.Row="2" ColumnDefinitions="*, Auto" ColumnSpacing="6">
+                    <!-- Barra de atajos rápidos doctrinales (1 toque) -->
+                    <ScrollView Grid.Row="2"
+                                Orientation="Horizontal"
+                                HorizontalScrollBarVisibility="Never">
+                        <HorizontalStackLayout Spacing="6">
+                            <Button Text="CONFIRMO RX"
+                                    Command="{Binding ChatVm.SendQuickReplyCommand}"
+                                    CommandParameter="CONFIRMO RX"
+                                    BackgroundColor="#14532D"
+                                    BorderColor="#4ADE80"
+                                    BorderWidth="1"
+                                    TextColor="#DCFCE7"
+                                    FontSize="10"
+                                    FontAttributes="Bold"
+                                    HeightRequest="32"
+                                    Padding="10,0"
+                                    CornerRadius="6" />
+                            <Button Text="CONFIRMO ORDEN"
+                                    Command="{Binding ChatVm.SendQuickReplyCommand}"
+                                    CommandParameter="CONFIRMO ORDEN"
+                                    BackgroundColor="#1E3A8A"
+                                    BorderColor="#60A5FA"
+                                    BorderWidth="1"
+                                    TextColor="#DBEAFE"
+                                    FontSize="10"
+                                    FontAttributes="Bold"
+                                    HeightRequest="32"
+                                    Padding="10,0"
+                                    CornerRadius="6" />
+                            <Button Text="QRU"
+                                    Command="{Binding ChatVm.SendQuickReplyCommand}"
+                                    CommandParameter="QRU"
+                                    BackgroundColor="#1E293B"
+                                    BorderColor="#475569"
+                                    BorderWidth="1"
+                                    TextColor="#E2E8F0"
+                                    FontSize="10"
+                                    FontAttributes="Bold"
+                                    HeightRequest="32"
+                                    Padding="10,0"
+                                    CornerRadius="6" />
+                            <Button Text="EN RUTA"
+                                    Command="{Binding ChatVm.SendQuickReplyCommand}"
+                                    CommandParameter="EN RUTA"
+                                    BackgroundColor="#1E293B"
+                                    BorderColor="#38BDF8"
+                                    BorderWidth="1"
+                                    TextColor="#BAE6FD"
+                                    FontSize="10"
+                                    FontAttributes="Bold"
+                                    HeightRequest="32"
+                                    Padding="10,0"
+                                    CornerRadius="6" />
+                            <Button Text="EN POSICIÓN"
+                                    Command="{Binding ChatVm.SendQuickReplyCommand}"
+                                    CommandParameter="EN POSICIÓN"
+                                    BackgroundColor="#1E293B"
+                                    BorderColor="#34D399"
+                                    BorderWidth="1"
+                                    TextColor="#A7F3D0"
+                                    FontSize="10"
+                                    FontAttributes="Bold"
+                                    HeightRequest="32"
+                                    Padding="10,0"
+                                    CornerRadius="6" />
+                            <Button Text="SOLICITO APOYO"
+                                    Command="{Binding ChatVm.SendQuickReplyCommand}"
+                                    CommandParameter="SOLICITO APOYO"
+                                    BackgroundColor="#7F1D1D"
+                                    BorderColor="#F87171"
+                                    BorderWidth="1"
+                                    TextColor="#FEE2E2"
+                                    FontSize="10"
+                                    FontAttributes="Bold"
+                                    HeightRequest="32"
+                                    Padding="10,0"
+                                    CornerRadius="6" />
+                        </HorizontalStackLayout>
+                    </ScrollView>
+
+                    <Grid Grid.Row="3" ColumnDefinitions="*, Auto" ColumnSpacing="6">
                         <Entry Grid.Column="0"
                                Text="{Binding ChatVm.OutgoingMessage}"
                                Placeholder="Mensaje táctico..."
@@ -1400,6 +1503,172 @@
                             </VerticalStackLayout>
                         </Border>
 
+                        <!-- DESTINO COT WAN (1 TOQUE — SIN LISTAS NI FAILOVER AUTOMÁTICO) -->
+                        <Border Padding="10"
+                                BackgroundColor="#111827"
+                                Stroke="#334155"
+                                StrokeShape="RoundRectangle 8">
+                            <VerticalStackLayout Spacing="8">
+                                <Label Text="DESTINO COT WAN (1 TOQUE — PLAN CSV)"
+                                       TextColor="#38BDF8"
+                                       FontSize="11"
+                                       FontAttributes="Bold" />
+
+                                <Border Padding="8,6"
+                                        BackgroundColor="#450A0A"
+                                        Stroke="#F87171"
+                                        StrokeThickness="1"
+                                        StrokeShape="RoundRectangle 6"
+                                        IsVisible="{Binding HasCotHeartbeatAlert}">
+                                    <Label Text="{Binding CotHeartbeatAlertText}"
+                                           TextColor="#FECACA"
+                                           FontSize="11"
+                                           FontAttributes="Bold" />
+                                </Border>
+
+                                <Grid ColumnDefinitions="*, *" ColumnSpacing="8">
+                                    <Button Grid.Column="0"
+                                            Text="{Binding CotPrimaryButtonText}"
+                                            Command="{Binding SelectWanHubCommand}"
+                                            CommandParameter="1"
+                                            IsEnabled="{Binding HasCotPrimary}"
+                                            LineBreakMode="WordWrap"
+                                            BackgroundColor="#1E293B"
+                                            BorderColor="#334155"
+                                            BorderWidth="1"
+                                            TextColor="White"
+                                            FontSize="10"
+                                            FontAttributes="Bold"
+                                            HeightRequest="52"
+                                            Padding="6,4"
+                                            CornerRadius="6">
+                                        <Button.Triggers>
+                                            <DataTrigger TargetType="Button" Binding="{Binding IsCotPrimarySelected}" Value="True">
+                                                <Setter Property="BackgroundColor" Value="#1D4ED8" />
+                                                <Setter Property="BorderColor" Value="#60A5FA" />
+                                            </DataTrigger>
+                                            <DataTrigger TargetType="Button" Binding="{Binding HasCotPrimary}" Value="False">
+                                                <Setter Property="BackgroundColor" Value="#0F172A" />
+                                                <Setter Property="BorderColor" Value="#1E293B" />
+                                                <Setter Property="TextColor" Value="#64748B" />
+                                            </DataTrigger>
+                                        </Button.Triggers>
+                                    </Button>
+
+                                    <Button Grid.Column="1"
+                                            Text="{Binding CotSecondaryButtonText}"
+                                            Command="{Binding SelectWanHubCommand}"
+                                            CommandParameter="2"
+                                            IsEnabled="{Binding HasCotSecondary}"
+                                            LineBreakMode="WordWrap"
+                                            BackgroundColor="#1E293B"
+                                            BorderColor="#334155"
+                                            BorderWidth="1"
+                                            TextColor="White"
+                                            FontSize="10"
+                                            FontAttributes="Bold"
+                                            HeightRequest="52"
+                                            Padding="6,4"
+                                            CornerRadius="6">
+                                        <Button.Triggers>
+                                            <DataTrigger TargetType="Button" Binding="{Binding IsCotSecondarySelected}" Value="True">
+                                                <Setter Property="BackgroundColor" Value="#1D4ED8" />
+                                                <Setter Property="BorderColor" Value="#60A5FA" />
+                                            </DataTrigger>
+                                            <DataTrigger TargetType="Button" Binding="{Binding HasCotSecondary}" Value="False">
+                                                <Setter Property="BackgroundColor" Value="#0F172A" />
+                                                <Setter Property="BorderColor" Value="#1E293B" />
+                                                <Setter Property="TextColor" Value="#64748B" />
+                                            </DataTrigger>
+                                        </Button.Triggers>
+                                    </Button>
+                                </Grid>
+
+                                <Label Text="Doctrina: sin failover automático. Cambia de COT únicamente bajo orden."
+                                       TextColor="#94A3B8"
+                                       FontSize="10" />
+                            </VerticalStackLayout>
+                        </Border>
+
+                        <!-- MONITOR Y CONTROL NATIVO DE TAILSCALE (tun0 / 100.x.y.z) -->
+                        <Border Padding="10"
+                                BackgroundColor="#111827"
+                                Stroke="#334155"
+                                StrokeShape="RoundRectangle 8">
+                            <VerticalStackLayout Spacing="8">
+                                <Label Text="TÚNEL VPN TAILSCALE (tun0 / 100.x.y.z)"
+                                       TextColor="#94A3B8"
+                                       FontSize="11"
+                                       FontAttributes="Bold" />
+
+                                <Label Text="{Binding TailscaleStatusText}"
+                                       TextColor="#FDE68A"
+                                       FontSize="12"
+                                       FontAttributes="Bold">
+                                    <Label.Triggers>
+                                        <DataTrigger TargetType="Label" Binding="{Binding IsTailscaleActive}" Value="True">
+                                            <Setter Property="TextColor" Value="#4ADE80" />
+                                        </DataTrigger>
+                                    </Label.Triggers>
+                                </Label>
+
+                                <Grid ColumnDefinitions="*, *, Auto" ColumnSpacing="6">
+                                    <Button Grid.Column="0"
+                                            Text="CONECTAR VPN"
+                                            Command="{Binding ConnectTailscaleCommand}"
+                                            BackgroundColor="#14532D"
+                                            BorderColor="#22C55E"
+                                            BorderWidth="1"
+                                            TextColor="#DCFCE7"
+                                            FontSize="10"
+                                            FontAttributes="Bold"
+                                            HeightRequest="34"
+                                            Padding="4,0"
+                                            CornerRadius="6" />
+                                    <Button Grid.Column="1"
+                                            Text="DESCONECTAR"
+                                            Command="{Binding DisconnectTailscaleCommand}"
+                                            BackgroundColor="#450A0A"
+                                            BorderColor="#EF4444"
+                                            BorderWidth="1"
+                                            TextColor="#FEE2E2"
+                                            FontSize="10"
+                                            FontAttributes="Bold"
+                                            HeightRequest="34"
+                                            Padding="4,0"
+                                            CornerRadius="6" />
+                                    <Button Grid.Column="2"
+                                            Text="↻"
+                                            Command="{Binding RefreshTailscaleStateCommand}"
+                                            BackgroundColor="#1E293B"
+                                            BorderColor="#475569"
+                                            BorderWidth="1"
+                                            TextColor="#E2E8F0"
+                                            FontSize="14"
+                                            FontAttributes="Bold"
+                                            WidthRequest="38"
+                                            HeightRequest="34"
+                                            Padding="0"
+                                            CornerRadius="6" />
+                                </Grid>
+
+                                <Button Text="ABRIR TAILSCALE (RESPALDO)"
+                                        Command="{Binding OpenTailscaleAppCommand}"
+                                        BackgroundColor="#1E293B"
+                                        BorderColor="#38BDF8"
+                                        BorderWidth="1"
+                                        TextColor="#BAE6FD"
+                                        FontSize="11"
+                                        FontAttributes="Bold"
+                                        HeightRequest="36"
+                                        CornerRadius="6" />
+
+                                <Label Text="{Binding TailscaleActionMessage}"
+                                       TextColor="#94A3B8"
+                                       FontSize="10" />
+                            </VerticalStackLayout>
+                        </Border>
+
                         <Border Padding="10"
                                 BackgroundColor="#111827"
                                 Stroke="#334155"
@@ -1470,6 +1739,7 @@
                                             Text="GPS EXTERNO"
                                             Command="{Binding SelectGpsSourceCommand}"
                                             CommandParameter="External"
+                                            IsEnabled="{Binding IsExternalGpsAllowed}"
                                             BackgroundColor="#1E293B"
                                             BorderColor="#334155"
                                             BorderWidth="1"
@@ -1483,9 +1753,19 @@
                                                 <Setter Property="BackgroundColor" Value="#1D4ED8" />
                                                 <Setter Property="BorderColor" Value="#60A5FA" />
                                             </DataTrigger>
+                                            <DataTrigger TargetType="Button" Binding="{Binding IsExternalGpsAllowed}" Value="False">
+                                                <Setter Property="BackgroundColor" Value="#0F172A" />
+                                                <Setter Property="BorderColor" Value="#1E293B" />
+                                                <Setter Property="TextColor" Value="#64748B" />
+                                            </DataTrigger>
                                         </Button.Triggers>
                                     </Button>
                                 </Grid>
+                                <Label Text="{Binding ExternalGpsLockHint}"
+                                       IsVisible="{Binding IsWanOnlySelected}"
+                                       TextColor="#FDE68A"
+                                       FontSize="10"
+                                       FontAttributes="Bold" />
                                 <!-- BFT: TRANSMISIÓN DE POSICIÓN PROPIA POR ITDL -->
                                 <Border Padding="10"
                                 BackgroundColor="#111827"
@@ -1549,14 +1829,26 @@
                                             VerticalOptions="Center" />
                                         </Grid>
 
-                                        <Button Text="CENTRAR EN MI POSICIÓN"
-                                        Command="{Binding CopVm.CenterOnOwnPositionCommand}"
-                                        BackgroundColor="#0369A1"
-                                        TextColor="#F8FAFC"
-                                        FontSize="11"
-                                        FontAttributes="Bold"
-                                        HeightRequest="36"
-                                        CornerRadius="6" />
+                                        <Grid ColumnDefinitions="*, *" ColumnSpacing="6">
+                                            <Button Grid.Column="0"
+                                                    Text="CENTRAR EN MI POSICIÓN"
+                                                    Command="{Binding CopVm.CenterOnOwnPositionCommand}"
+                                                    BackgroundColor="#0369A1"
+                                                    TextColor="#F8FAFC"
+                                                    FontSize="10"
+                                                    FontAttributes="Bold"
+                                                    HeightRequest="36"
+                                                    CornerRadius="6" />
+                                            <Button Grid.Column="1"
+                                                    Text="+ POI AQUÍ"
+                                                    Command="{Binding CopVm.CreateQuickPoiAtOwnPositionCommand}"
+                                                    BackgroundColor="#B45309"
+                                                    TextColor="#FEF3C7"
+                                                    FontSize="11"
+                                                    FontAttributes="Bold"
+                                                    HeightRequest="36"
+                                                    CornerRadius="6" />
+                                        </Grid>
                                     </VerticalStackLayout>
                                 </Border>
                                 <Label Text="{Binding SelectedGpsSourceDescription}"
@@ -1789,6 +2081,12 @@
                                TextColor="#FDE68A"
                                FontSize="10"
                                FontAttributes="Bold" />
+                        <Label Text="{Binding CopVm.SelectedObject.AuthorLine}"
+                               IsVisible="{Binding CopVm.SelectedObject.HasAuthor}"
+                               TextColor="#93C5FD"
+                               FontSize="10"
+                               FontAttributes="Bold"
+                               LineBreakMode="TailTruncation" />
                     </VerticalStackLayout>
 
                     <Button Grid.Column="1"
@@ -1843,6 +2141,28 @@
                                 </DataTrigger>
                             </Button.Triggers>
                         </Button>
+
+                        <Button Text="+ POI"
+                                Command="{Binding CopVm.CreateQuickPoiAtOwnPositionCommand}"
+                                IsVisible="{Binding CopVm.SelectedObject.IsOwnUnit}"
+                                HeightRequest="32"
+                                Padding="10,0"
+                                FontSize="11"
+                                FontAttributes="Bold"
+                                CornerRadius="6"
+                                BackgroundColor="#B45309"
+                                TextColor="#FEF3C7" />
+
+                        <Button Text="CONFIRMAR RX"
+                                Command="{Binding CopVm.ConfirmSelectedObjectRxCommand}"
+                                IsVisible="{Binding CopVm.SelectedObject.CanConfirmRx}"
+                                HeightRequest="32"
+                                Padding="10,0"
+                                FontSize="10"
+                                FontAttributes="Bold"
+                                CornerRadius="6"
+                                BackgroundColor="#0369A1"
+                                TextColor="White" />
 
                         <Button Text="{Binding CopVm.SelectedObjectActionText}"
                                 Command="{Binding CopVm.TransmitSelectedObjectCommand}"

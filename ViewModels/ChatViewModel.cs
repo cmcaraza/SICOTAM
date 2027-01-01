@@ -218,12 +218,27 @@ public partial class ChatViewModel : ObservableObject
         string text = OutgoingMessage.Trim();
         OutgoingMessage = string.Empty;
 
-        bool sent = await _itdlController.SendChatAsync(text);
+        await SendTacticalTextAsync(text);
+    }
+
+    [RelayCommand]
+    private Task SendQuickReplyAsync(string? quickText) => SendTacticalTextAsync(quickText);
+
+    public async Task<bool> SendTacticalTextAsync(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        string cleanText = text.Trim();
+        bool sent = await _itdlController.SendChatAsync(cleanText);
         if (!sent)
         {
             var ts = DateTime.Now.ToString("HH:mm:ss");
-            Messages.Add($"[{ts}] [NO ENVIADO] Enlace ITDL inactivo.");
+            MainThread.BeginInvokeOnMainThread(() =>
+                Messages.Add($"[{ts}] [NO ENVIADO] Enlace ITDL inactivo."));
         }
+
+        return sent;
     }
 
     private void OnOnlineNodesChanged(IReadOnlyList<ActiveNodeState> snapshot)
@@ -247,8 +262,15 @@ public partial class ChatViewModel : ObservableObject
 
     private static string FormatActiveNodeLine(ActiveNodeState node)
     {
-        string bftTag = node.IsBftTransmitting ? " [BFT]" : string.Empty;
-        return $"• {node.NameCpa} ({node.LastIp}){bftTag}";
+        var badges = new List<string>(5);
+        if (node.IsRfActive) badges.Add("[RF]");
+        if (node.IsWanActive) badges.Add("[WAN]");
+        if (node.IsWanHub) badges.Add("[HUB]");
+        if (node.IsGateway) badges.Add("[GW]");
+        if (node.IsBftTransmitting) badges.Add("[BFT]");
+
+        string badgeSuffix = badges.Count > 0 ? $" {string.Join(' ', badges)}" : string.Empty;
+        return $"• {node.NameCpa} ({node.LastIp}){badgeSuffix}";
     }
 
     private void OnChatSent(string localName, TacticalChat chat)

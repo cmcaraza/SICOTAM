@@ -12,13 +12,15 @@ public sealed class ItdlDataLinkController : IItdlController
     private static readonly TimeSpan HeartbeatLogInterval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan TrackLogInterval = TimeSpan.FromSeconds(10);
 
-    private readonly IItdlNetworkTransport _transport;
+    private readonly IItdlNetworkTransport _rfTransport;
+    private readonly IItdlWanTransport _wanTransport;
     private readonly IItdlFrameBuilder _frameBuilder;
     private readonly IItdlFrameParser _frameParser;
     private readonly IPlanComnsRegistry _registry;
     private readonly ItdlNetworkOptions _options;
     private readonly INetworkSettingsService _networkSettings;
     private readonly IWifiNetworkMonitorService _wifiMonitor;
+    private readonly IWanNetworkMonitorService _wanMonitor;
     private readonly IItdlBackgroundService _backgroundService;
     private readonly ITacticalLogService _logService;
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
@@ -33,9 +35,15 @@ public sealed class ItdlDataLinkController : IItdlController
     private bool _isBftTransmitting;
 
     private string _activeMulticastAddress = string.Empty;
-    private int _activePort;
+    private int _activeRfPort;
+    private int _activeWanPort;
     private int _activeMulticastTtl;
     private int _activeHeartbeatIntervalMs;
+
+    private string? _activeCotIdHex;
+    private DateTime _wanConnectedSinceUtc = DateTime.MinValue;
+    private DateTime _lastActiveCotHeartbeatUtc = DateTime.MinValue;
+    private bool _isCotHeartbeatLost;
 
     private int _rxHeartbeatCounter;
     private DateTime _lastHbLogUtc = DateTime.MinValue;
@@ -50,42 +58,70 @@ public sealed class ItdlDataLinkController : IItdlController
     public event Action<TacticalTrack, string>? TrackReceived;
     public event Action<PointOfInterest, string>? PoiReceived;
     public event Action<AreaOfInterest, string>? AoiReceived;
+    public event Action<bool, string?>? CotHeartbeatAlertChanged;
 
-    public bool IsRunning => _transport.IsRunning;
+    public ItdlLinkMode ActiveLinkMode { get; private set; } = ItdlLinkMode.Rf;
+    public int ActiveWanHubIndex { get; private set; } = 1;
+    public string? ActiveCotName { get; private set; }
+    public string? ActiveCotIpWan { get; private set; }
+    public bool IsCotHeartbeatLost => Volatile.Read(ref _isCotHeartbeatLost);
+
+    public bool IsRunning => ActiveLinkMode == ItdlLinkMode.Wan
+        ? _wanTransport.IsRunning
+        : _rfTransport.IsRunning;
+
     public bool IsBftTransmitting => Volatile.Read(ref _isBftTransmitting);
     public string? LocalIpHost { get; private set; }
+    public string? LocalIpWan { get; private set; }
+    public string? LocalActiveIp => ActiveLinkMode == ItdlLinkMode.Wan ? LocalIpWan : LocalIpHost;
     public string? LocalNameCpa { get; private set; }
+    public byte[]? LocalIdTactico { get; private set; }
 
     public ItdlDataLinkController(
-        IItdlNetworkTransport transport,
+        IItdlNetworkTransport rfTransport,
+        IItdlWanTransport wanTransport,
         IItdlFrameBuilder frameBuilder,
         IItdlFrameParser frameParser,
         IPlanComnsRegistry registry,
         ItdlNetworkOptions options,
         INetworkSettingsService networkSettings,
         IWifiNetworkMonitorService wifiMonitor,
+        IWanNetworkMonitorService wanMonitor,
         IItdlBackgroundService backgroundService,
         ITacticalLogService logService)
     {
-        _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+        _rfTransport = rfTransport ?? throw new ArgumentNullException(nameof(rfTransport));
+        _wanTransport = wanTransport ?? throw new ArgumentNullException(nameof(wanTransport));
         _frameBuilder = frameBuilder ?? throw new ArgumentNullException(nameof(frameBuilder));
         _frameParser = frameParser ?? throw new ArgumentNullException(nameof(frameParser));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _networkSettings = networkSettings ?? throw new ArgumentNullException(nameof(networkSettings));
         _wifiMonitor = wifiMonitor ?? throw new ArgumentNullException(nameof(wifiMonitor));
+        _wanMonitor = wanMonitor ?? throw new ArgumentNullException(nameof(wanMonitor));
         _backgroundService = backgroundService ?? throw new ArgumentNullException(nameof(backgroundService));
         _logService = logService ?? throw new ArgumentNullException(nameof(logService));
 
-        _transport.DatagramReceived += OnDatagramReceived;
-        _transport.TransportError += msg =>
+        ActiveLinkMode = _options.ActiveLinkMode;
+        ActiveWanHubIndex = _options.SelectedWanHubIndex == 2 ? 2 : 1;
+
+        _rfTransport.DatagramReceived += OnRfDatagramReceived;
+        _rfTransport.TransportError += msg =>
         {
             _logService.Log("RED-ERR", msg);
-            StatusChanged?.Invoke($"[ERROR RED] {msg}");
+            StatusChanged?.Invoke($"[ERROR RF] {msg}");
+        };
+
+        _wanTransport.DatagramReceived += OnWanDatagramReceived;
+        _wanTransport.TransportError += msg =>
+        {
+            _logService.Log("WAN-ERR", msg);
+            StatusChanged?.Invoke($"[ERROR WAN] {msg}");
         };
 
         _wifiMonitor.WifiReady += OnWifiReady;
         _wifiMonitor.WifiLost += OnWifiLost;
+        _wanMonitor.WanStateChanged += OnWanStateChanged;
         _networkSettings.SettingsChanged += OnNetworkSettingsChanged;
     }
 
@@ -107,34 +143,169 @@ public sealed class ItdlDataLinkController : IItdlController
 
     public async Task<bool> StartAsync(CancellationToken cancellationToken = default)
     {
-        _autoReconnectEnabled = true;
-        _networkSettings.LoadIntoOptions();
-        StartPresenceSweepIfNeeded();
-
-        _backgroundService.Start("Enlace ITDL iniciando. Esperando red Wi-Fi táctica...");
-        _wifiMonitor.StartMonitoring();
-
-        if (!_wifiMonitor.IsWifiBound)
+        await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            const string waitMsg = "Monitor Wi-Fi activo. Esperando enlace con la red Wi-Fi táctica...";
-            _logService.Log("RED", waitMsg);
-            StatusChanged?.Invoke(waitMsg);
+            _autoReconnectEnabled = true;
+            _networkSettings.LoadIntoOptions();
+            StartPresenceSweepIfNeeded();
+
+            if (ActiveLinkMode == ItdlLinkMode.Wan)
+            {
+                _wifiMonitor.StopMonitoring();
+                _backgroundService.Start("Enlace ITDL WAN iniciando. Esperando túnel Tailscale...");
+                _wanMonitor.StartMonitoring();
+                return await EnsureWanConnectedLockedAsync(forceRestart: true, cancellationToken).ConfigureAwait(false);
+            }
+
+            _wanMonitor.StopMonitoring();
+            _backgroundService.Start("Enlace ITDL RF iniciando. Esperando red Wi-Fi táctica...");
+            _wifiMonitor.StartMonitoring();
+
+            if (!_wifiMonitor.IsWifiBound)
+            {
+                const string waitMsg = "Monitor Wi-Fi activo. Esperando enlace con la red Wi-Fi táctica...";
+                _logService.Log("RED", waitMsg);
+                StatusChanged?.Invoke(waitMsg);
+                return false;
+            }
+
+            return await EnsureRfConnectedLockedAsync(forceRestart: true, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    public async Task<bool> SetLinkModeAsync(ItdlLinkMode mode, CancellationToken cancellationToken = default)
+    {
+        await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (ActiveLinkMode == mode && (!_autoReconnectEnabled || IsRunning))
+                return IsRunning;
+
+            // Reinicio atómico: cerrar transporte previo, limpiar presencia y detener monitor del dominio saliente
+            StopTransportsOnlyLocked();
+            ClearOnlineNodes();
+            ClearCotAlertLocked();
+
+            if (mode == ItdlLinkMode.Wan)
+                _wifiMonitor.StopMonitoring();
+            else
+                _wanMonitor.StopMonitoring();
+
+            ActiveLinkMode = mode;
+            _options.ActiveLinkMode = mode;
+
+            _logService.Log("ENLACE", mode == ItdlLinkMode.Wan
+                ? "Cambio atómico a modo SOLO WAN (:5006 Tailscale)."
+                : "Cambio atómico a modo SOLO RF (:5005 Harris ANW2C).");
+
+            if (!_autoReconnectEnabled)
+            {
+                StatusChanged?.Invoke(mode == ItdlLinkMode.Wan
+                    ? "Modo SOLO WAN seleccionado."
+                    : "Modo SOLO RF seleccionado.");
+                return false;
+            }
+
+            if (mode == ItdlLinkMode.Wan)
+            {
+                _wanMonitor.StartMonitoring();
+                return await EnsureWanConnectedLockedAsync(forceRestart: true, cancellationToken).ConfigureAwait(false);
+            }
+
+            _wifiMonitor.StartMonitoring();
+            return await EnsureRfConnectedLockedAsync(forceRestart: true, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    public async Task<bool> SetWanHubAsync(int hubIndex, CancellationToken cancellationToken = default)
+    {
+        int normalized = hubIndex == 2 ? 2 : 1;
+        TacticalNode? hubNode = _registry.GetWanHubNode(normalized);
+
+        if (hubNode is null || string.IsNullOrWhiteSpace(hubNode.IpWan) || !IPAddress.TryParse(hubNode.IpWan, out _))
+        {
+            string label = normalized == 2 ? "COT SECUNDARIO (WAN_HUB_2)" : "COT PRINCIPAL (WAN_HUB_1)";
+            string err = $"{label} no está definido en el Plan CSV activo.";
+            _logService.Log("WAN-ERR", err);
+            StatusChanged?.Invoke(err);
             return false;
         }
 
-        return await EnsureConnectedAsync(forceRestart: true, cancellationToken).ConfigureAwait(false);
+        await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ActiveWanHubIndex = normalized;
+            _options.SelectedWanHubIndex = normalized;
+            _wanConnectedSinceUtc = DateTime.UtcNow;
+            _lastActiveCotHeartbeatUtc = DateTime.MinValue;
+            ClearCotAlertLocked();
+
+            string label = normalized == 2 ? "COT SECUNDARIO" : "COT PRINCIPAL";
+            _logService.Log("WAN", $"Destino seleccionado manualmente: {label} -> {hubNode.NameCpa} ({hubNode.IpWan}:{_options.WanPort})");
+
+            if (ActiveLinkMode != ItdlLinkMode.Wan || !_autoReconnectEnabled)
+            {
+                ActiveCotName = hubNode.NameCpa;
+                ActiveCotIpWan = hubNode.IpWan;
+                _activeCotIdHex = hubNode.IdTactico is { Length: > 0 }
+                    ? Convert.ToHexString(hubNode.IdTactico)
+                    : null;
+                StatusChanged?.Invoke($"{label} preseleccionado: {hubNode.NameCpa} ({hubNode.IpWan})");
+                return true;
+            }
+
+            int wanPort = _options.WanPort > 0 ? _options.WanPort : ItdlConstants.DefaultWanPort;
+            if (_wanTransport.IsRunning &&
+                _activeWanPort == wanPort &&
+                !string.IsNullOrEmpty(LocalIpWan) &&
+                IPAddress.TryParse(hubNode.IpWan, out IPAddress? nextCotIp) &&
+                _wanTransport.UpdateTargetCot(nextCotIp, wanPort))
+            {
+                ActiveCotName = hubNode.NameCpa;
+                ActiveCotIpWan = hubNode.IpWan;
+                _activeCotIdHex = hubNode.IdTactico is { Length: > 0 }
+                    ? Convert.ToHexString(hubNode.IdTactico)
+                    : null;
+
+                string cotTag = normalized == 2 ? "COT SEC" : "COT PRIN";
+                _backgroundService.UpdateStatus(
+                    $"ITDL WAN ACTIVO: {LocalNameCpa} ({LocalIpWan}) -> {cotTag} {ActiveCotName} ({ActiveCotIpWan}:{wanPort})");
+                StatusChanged?.Invoke(
+                    $"ITDL WAN redirigido en caliente -> {cotTag} {ActiveCotName} ({ActiveCotIpWan}:{wanPort})");
+
+                _ = Task.Run(() => TrySendHeartbeatSafeAsync(CancellationToken.None));
+                return true;
+            }
+
+            return await EnsureWanConnectedLockedAsync(forceRestart: true, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
     }
 
     public void Stop()
     {
         _autoReconnectEnabled = false;
         _wifiMonitor.StopMonitoring();
+        _wanMonitor.StopMonitoring();
         StopPresenceSweepAndClear();
 
         _lifecycleLock.Wait();
         try
         {
-            StopTransportOnly();
+            StopTransportsOnlyLocked();
+            ClearCotAlertLocked();
         }
         finally
         {
@@ -158,21 +329,19 @@ public sealed class ItdlDataLinkController : IItdlController
         {
             try
             {
-                bool needsTransportRestart;
-                bool needsHeartbeatRestart;
-
                 await _lifecycleLock.WaitAsync().ConfigureAwait(false);
                 try
                 {
                     if (!_autoReconnectEnabled || !IsRunning)
                         return;
 
-                    needsTransportRestart =
-                        !string.Equals(_activeMulticastAddress, _options.MulticastAddress, StringComparison.OrdinalIgnoreCase) ||
-                        _activePort != _options.Port ||
-                        _activeMulticastTtl != _options.MulticastTtl;
+                    bool needsTransportRestart = ActiveLinkMode == ItdlLinkMode.Wan
+                        ? _activeWanPort != _options.WanPort
+                        : (!string.Equals(_activeMulticastAddress, _options.MulticastAddress, StringComparison.OrdinalIgnoreCase) ||
+                           _activeRfPort != _options.Port ||
+                           _activeMulticastTtl != _options.MulticastTtl);
 
-                    needsHeartbeatRestart = _activeHeartbeatIntervalMs != _options.HeartbeatIntervalMs;
+                    bool needsHeartbeatRestart = _activeHeartbeatIntervalMs != _options.HeartbeatIntervalMs;
 
                     if (!needsTransportRestart && needsHeartbeatRestart)
                     {
@@ -182,21 +351,26 @@ public sealed class ItdlDataLinkController : IItdlController
                             $"Heartbeat ITDL actualizado en caliente: {_options.HeartbeatIntervalMs} ms | Timeout presencia: {_options.PresenceTimeoutSeconds} s");
                         return;
                     }
+
+                    if (needsTransportRestart)
+                    {
+                        bool restarted = ActiveLinkMode == ItdlLinkMode.Wan
+                            ? await EnsureWanConnectedLockedAsync(forceRestart: true, CancellationToken.None).ConfigureAwait(false)
+                            : await EnsureRfConnectedLockedAsync(forceRestart: true, CancellationToken.None).ConfigureAwait(false);
+
+                        if (restarted)
+                        {
+                            _logService.Log(
+                                ActiveLinkMode == ItdlLinkMode.Wan ? "WAN" : "RED",
+                                ActiveLinkMode == ItdlLinkMode.Wan
+                                    ? $"Red ITDL WAN reconfigurada en caliente -> {ActiveCotIpWan}:{_options.WanPort} (HB {_options.HeartbeatIntervalMs} ms, Timeout {_options.PresenceTimeoutSeconds} s)"
+                                    : $"Red ITDL RF reconfigurada en caliente -> {_options.MulticastAddress}:{_options.Port} (TTL {_options.MulticastTtl}, HB {_options.HeartbeatIntervalMs} ms, Timeout {_options.PresenceTimeoutSeconds} s)");
+                        }
+                    }
                 }
                 finally
                 {
                     _lifecycleLock.Release();
-                }
-
-                if (needsTransportRestart)
-                {
-                    bool restarted = await EnsureConnectedAsync(forceRestart: true, CancellationToken.None).ConfigureAwait(false);
-                    if (restarted)
-                    {
-                        _logService.Log(
-                            "RED",
-                            $"Red ITDL reconfigurada en caliente -> {_options.MulticastAddress}:{_options.Port} (TTL {_options.MulticastTtl}, HB {_options.HeartbeatIntervalMs} ms, Timeout {_options.PresenceTimeoutSeconds} s)");
-                    }
                 }
             }
             catch (Exception ex)
@@ -208,25 +382,7 @@ public sealed class ItdlDataLinkController : IItdlController
 
     private void OnWifiReady(bool forceRestart)
     {
-        if (!_autoReconnectEnabled)
-            return;
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await EnsureConnectedAsync(forceRestart, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logService.Log("RED-ERR", $"Error al reconectar Wi-Fi: {ex.Message}");
-            }
-        });
-    }
-
-    private void OnWifiLost()
-    {
-        if (!_autoReconnectEnabled)
+        if (!_autoReconnectEnabled || ActiveLinkMode != ItdlLinkMode.Rf)
             return;
 
         _ = Task.Run(async () =>
@@ -234,11 +390,37 @@ public sealed class ItdlDataLinkController : IItdlController
             await _lifecycleLock.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (IsRunning || !string.IsNullOrEmpty(LocalIpHost))
+                if (_autoReconnectEnabled && ActiveLinkMode == ItdlLinkMode.Rf)
                 {
-                    StopTransportOnly();
+                    await EnsureRfConnectedLockedAsync(forceRestart, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logService.Log("RED-ERR", $"Error al reconectar Wi-Fi: {ex.Message}");
+            }
+            finally
+            {
+                _lifecycleLock.Release();
+            }
+        });
+    }
+
+    private void OnWifiLost()
+    {
+        if (!_autoReconnectEnabled || ActiveLinkMode != ItdlLinkMode.Rf)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (ActiveLinkMode == ItdlLinkMode.Rf && (_rfTransport.IsRunning || !string.IsNullOrEmpty(LocalIpHost)))
+                {
+                    StopTransportsOnlyLocked();
                     _backgroundService.UpdateStatus("Wi-Fi desconectado. Esperando reconexión...");
-                    const string lostMsg = "Wi-Fi desconectado. Enlace ITDL pausado en espera de reconexión...";
+                    const string lostMsg = "Wi-Fi desconectado. Enlace ITDL RF pausado en espera de reconexión...";
                     _logService.Log("RED", lostMsg);
                     StatusChanged?.Invoke(lostMsg);
                 }
@@ -250,96 +432,230 @@ public sealed class ItdlDataLinkController : IItdlController
         });
     }
 
-    private async Task<bool> EnsureConnectedAsync(bool forceRestart, CancellationToken cancellationToken)
+    private void OnWanStateChanged(IPAddress? wanIp, string? interfaceName)
     {
-        await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        if (!_autoReconnectEnabled || ActiveLinkMode != ItdlLinkMode.Wan)
+            return;
+
+        _ = Task.Run(async () =>
         {
-            if (!_autoReconnectEnabled)
-                return false;
-
-            if (!_wifiMonitor.IsWifiBound)
+            await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+            try
             {
-                if (IsRunning)
-                    StopTransportOnly();
+                if (!_autoReconnectEnabled || ActiveLinkMode != ItdlLinkMode.Wan)
+                    return;
 
-                _backgroundService.UpdateStatus("Esperando enlace con red Wi-Fi táctica...");
-                return false;
-            }
-
-            var localIps = _transport.GetAvailableIpv4Addresses();
-            if (localIps.Count == 0)
-            {
-                if (IsRunning)
-                    StopTransportOnly();
-
-                _backgroundService.UpdateStatus("Sin dirección IPv4 activa en Wi-Fi...");
-                const string noIpMsg = "Sin dirección IPv4 activa en Wi-Fi. Esperando asignación...";
-                _logService.Log("RED", noIpMsg);
-                StatusChanged?.Invoke(noIpMsg);
-                return false;
-            }
-
-            IPAddress? matchedIp = null;
-            foreach (var ip in localIps)
-            {
-                if (_registry.GetMissionKeyForIp(ip.ToString()) is not null)
+                if (wanIp is null)
                 {
-                    matchedIp = ip;
-                    break;
+                    if (_wanTransport.IsRunning || !string.IsNullOrEmpty(LocalIpWan))
+                    {
+                        StopTransportsOnlyLocked();
+                        ClearCotAlertLocked();
+                        _backgroundService.UpdateStatus("Tailscale desconectado. Esperando túnel VPN...");
+                        const string lostMsg = "Túnel Tailscale caído. Enlace ITDL WAN en espera...";
+                        _logService.Log("WAN", lostMsg);
+                        StatusChanged?.Invoke(lostMsg);
+                    }
+                    return;
                 }
-            }
 
-            if (matchedIp is null)
+                await EnsureWanConnectedLockedAsync(forceRestart: false, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
             {
-                if (IsRunning)
-                    StopTransportOnly();
-
-                string detected = string.Join(", ", localIps.Select(ip => ip.ToString()));
-                _backgroundService.UpdateStatus("IP local no autorizada en el Plan CSV.");
-                string unauthMsg = $"IP local ({detected}) no está en el Plan de Comunicaciones.";
-                _logService.Log("RED-ERR", unauthMsg);
-                StatusChanged?.Invoke(unauthMsg);
-                return false;
+                _logService.Log("WAN-ERR", $"Error procesando cambio de Tailscale ({interfaceName ?? "tun0"}): {ex.Message}");
             }
-
-            string matchedIpStr = matchedIp.ToString();
-
-            if (!forceRestart && IsRunning &&
-                string.Equals(LocalIpHost, matchedIpStr, StringComparison.OrdinalIgnoreCase))
+            finally
             {
-                return true;
+                _lifecycleLock.Release();
             }
+        });
+    }
 
-            StopTransportOnly();
+    private async Task<bool> EnsureRfConnectedLockedAsync(bool forceRestart, CancellationToken cancellationToken)
+    {
+        if (!_autoReconnectEnabled || ActiveLinkMode != ItdlLinkMode.Rf)
+            return false;
 
-            bool started = await _transport.StartAsync(matchedIp, cancellationToken).ConfigureAwait(false);
-            if (!started)
-                return false;
+        if (!_wifiMonitor.IsWifiBound)
+        {
+            if (IsRunning)
+                StopTransportsOnlyLocked();
 
-            LocalIpHost = matchedIpStr;
-            byte[]? myId = _registry.GetIdTacticoForIp(LocalIpHost);
-            LocalNameCpa = myId is not null ? _registry.GetNameCpaByIdTactico(myId) : "LOCAL";
+            _backgroundService.UpdateStatus("Esperando enlace con red Wi-Fi táctica...");
+            return false;
+        }
 
-            _activeMulticastAddress = _options.MulticastAddress;
-            _activePort = _options.Port;
-            _activeMulticastTtl = _options.MulticastTtl;
-            RestartHeartbeatLoopLocked(cancellationToken);
+        var localIps = _rfTransport.GetAvailableIpv4Addresses();
+        if (localIps.Count == 0)
+        {
+            if (IsRunning)
+                StopTransportsOnlyLocked();
 
-            _backgroundService.UpdateStatus(
-                $"ITDL ACTIVO: {LocalNameCpa} ({LocalIpHost}) -> {_options.MulticastAddress}:{_options.Port}");
+            _backgroundService.UpdateStatus("Sin dirección IPv4 activa en Wi-Fi...");
+            const string noIpMsg = "Sin dirección IPv4 activa en Wi-Fi. Esperando asignación...";
+            _logService.Log("RED", noIpMsg);
+            StatusChanged?.Invoke(noIpMsg);
+            return false;
+        }
 
-            string activeMsg =
-                $"ITDL ACTIVO ({LocalIpHost}) -> {_options.MulticastAddress}:{_options.Port} | HB {_options.HeartbeatIntervalMs} ms | TO {_options.PresenceTimeoutSeconds} s";
-            _logService.Log("RED", activeMsg);
-            StatusChanged?.Invoke(activeMsg);
+        IPAddress? matchedIp = null;
+        foreach (var ip in localIps)
+        {
+            // Mapa 1 exclusivo RF (ip_host)
+            if (_registry.GetMissionKeyForIp(ip.ToString()) is not null)
+            {
+                matchedIp = ip;
+                break;
+            }
+        }
 
+        if (matchedIp is null)
+        {
+            if (IsRunning)
+                StopTransportsOnlyLocked();
+
+            string detected = string.Join(", ", localIps.Select(ip => ip.ToString()));
+            _backgroundService.UpdateStatus("IP local RF no autorizada en el Plan CSV.");
+            string unauthMsg = $"IP local RF ({detected}) no está en el Plan de Comunicaciones.";
+            _logService.Log("RED-ERR", unauthMsg);
+            StatusChanged?.Invoke(unauthMsg);
+            return false;
+        }
+
+        string matchedIpStr = matchedIp.ToString();
+
+        if (!forceRestart && _rfTransport.IsRunning &&
+            string.Equals(LocalIpHost, matchedIpStr, StringComparison.OrdinalIgnoreCase) &&
+            _activeRfPort == _options.Port &&
+            string.Equals(_activeMulticastAddress, _options.MulticastAddress, StringComparison.OrdinalIgnoreCase))
+        {
             return true;
         }
-        finally
+
+        StopTransportsOnlyLocked();
+
+        bool started = await _rfTransport.StartAsync(matchedIp, cancellationToken).ConfigureAwait(false);
+        if (!started)
+            return false;
+
+        LocalIpHost = matchedIpStr;
+        LocalIpWan = null;
+        byte[]? myId = _registry.GetIdTacticoForIp(LocalIpHost);
+        LocalIdTactico = myId is { Length: > 0 } ? myId.ToArray() : null;
+        LocalNameCpa = myId is not null ? _registry.GetNameCpaByIdTactico(myId) : "LOCAL";
+
+        _activeMulticastAddress = _options.MulticastAddress;
+        _activeRfPort = _options.Port;
+        _activeMulticastTtl = _options.MulticastTtl;
+        RestartHeartbeatLoopLocked(cancellationToken);
+
+        _backgroundService.UpdateStatus(
+            $"ITDL RF ACTIVO: {LocalNameCpa} ({LocalIpHost}) -> {_options.MulticastAddress}:{_options.Port}");
+
+        string activeMsg =
+            $"ITDL RF ACTIVO ({LocalIpHost}) -> {_options.MulticastAddress}:{_options.Port} | HB {_options.HeartbeatIntervalMs} ms | TO {_options.PresenceTimeoutSeconds} s";
+        _logService.Log("RED", activeMsg);
+        StatusChanged?.Invoke(activeMsg);
+
+        return true;
+    }
+
+    private async Task<bool> EnsureWanConnectedLockedAsync(bool forceRestart, CancellationToken cancellationToken)
+    {
+        if (!_autoReconnectEnabled || ActiveLinkMode != ItdlLinkMode.Wan)
+            return false;
+
+        IPAddress? localWanIp = _wanMonitor.LocalWanIp;
+        if (!_wanMonitor.IsVpnActive || localWanIp is null)
         {
-            _lifecycleLock.Release();
+            if (IsRunning)
+                StopTransportsOnlyLocked();
+
+            ClearCotAlertLocked();
+            _backgroundService.UpdateStatus("Esperando túnel Tailscale (100.x.y.z)...");
+            const string waitVpnMsg = "Esperando túnel Tailscale activo (100.x.y.z en tun0)...";
+            _logService.Log("WAN", waitVpnMsg);
+            StatusChanged?.Invoke(waitVpnMsg);
+            return false;
         }
+
+        string localWanIpStr = localWanIp.ToString();
+
+        // Mapa 2 exclusivo WAN (ip_wan)
+        TacticalNode? localNode = _registry.GetNodeByIpWan(localWanIpStr);
+        if (localNode is null || localNode.MissionKey is not { Length: ItdlConstants.KeySizeBytes })
+        {
+            if (IsRunning)
+                StopTransportsOnlyLocked();
+
+            ClearCotAlertLocked();
+            _backgroundService.UpdateStatus("IP Tailscale no autorizada en el Plan CSV.");
+            string unauthMsg = $"IP Tailscale local ({localWanIpStr}) no autorizada en columna ip_wan del Plan CSV.";
+            _logService.Log("WAN-ERR", unauthMsg);
+            StatusChanged?.Invoke(unauthMsg);
+            return false;
+        }
+
+        TacticalNode? cotNode = _registry.GetWanHubNode(ActiveWanHubIndex);
+        if (cotNode is null || string.IsNullOrWhiteSpace(cotNode.IpWan) ||
+            !IPAddress.TryParse(cotNode.IpWan, out IPAddress? cotIp))
+        {
+            if (IsRunning)
+                StopTransportsOnlyLocked();
+
+            ClearCotAlertLocked();
+            string cotLabel = ActiveWanHubIndex == 2 ? "WAN_HUB_2" : "WAN_HUB_1";
+            _backgroundService.UpdateStatus($"Plan CSV sin {cotLabel} configurado.");
+            string noCotMsg = $"No hay {cotLabel} válido en el Plan CSV para enlace Solo WAN.";
+            _logService.Log("WAN-ERR", noCotMsg);
+            StatusChanged?.Invoke(noCotMsg);
+            return false;
+        }
+
+        int wanPort = _options.WanPort > 0 ? _options.WanPort : ItdlConstants.DefaultWanPort;
+
+        if (!forceRestart && _wanTransport.IsRunning &&
+            string.Equals(LocalIpWan, localWanIpStr, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(ActiveCotIpWan, cotNode.IpWan, StringComparison.OrdinalIgnoreCase) &&
+            _activeWanPort == wanPort)
+        {
+            return true;
+        }
+
+        StopTransportsOnlyLocked();
+
+        bool started = await _wanTransport.StartAsync(localWanIp, cotIp, wanPort, cancellationToken).ConfigureAwait(false);
+        if (!started)
+            return false;
+
+        LocalIpHost = null;
+        LocalIpWan = localWanIpStr;
+        LocalIdTactico = localNode.IdTactico is { Length: > 0 } ? localNode.IdTactico.ToArray() : null;
+        LocalNameCpa = localNode.NameCpa;
+        ActiveCotName = cotNode.NameCpa;
+        ActiveCotIpWan = cotNode.IpWan;
+        _activeCotIdHex = cotNode.IdTactico is { Length: > 0 }
+            ? Convert.ToHexString(cotNode.IdTactico)
+            : null;
+
+        _activeWanPort = wanPort;
+        _wanConnectedSinceUtc = DateTime.UtcNow;
+        _lastActiveCotHeartbeatUtc = DateTime.MinValue;
+        ClearCotAlertLocked();
+
+        RestartHeartbeatLoopLocked(cancellationToken);
+
+        string cotTag = ActiveWanHubIndex == 2 ? "COT SEC" : "COT PRIN";
+        _backgroundService.UpdateStatus(
+            $"ITDL WAN ACTIVO: {LocalNameCpa} ({LocalIpWan}) -> {cotTag} {ActiveCotName} ({ActiveCotIpWan}:{wanPort})");
+
+        string activeMsg =
+            $"ITDL WAN ACTIVO ({LocalIpWan} / {_wanMonitor.InterfaceName ?? "tun0"}) -> {cotTag} {ActiveCotName} ({ActiveCotIpWan}:{wanPort}) | HB {_options.HeartbeatIntervalMs} ms";
+        _logService.Log("WAN", activeMsg);
+        StatusChanged?.Invoke(activeMsg);
+
+        return true;
     }
 
     private void RestartHeartbeatLoopLocked(CancellationToken cancellationToken)
@@ -353,24 +669,39 @@ public sealed class ItdlDataLinkController : IItdlController
         _ = Task.Run(() => HeartbeatLoopAsync(hbToken));
     }
 
-    private void StopTransportOnly()
+    private void StopTransportsOnlyLocked()
     {
         try { _heartbeatCts?.Cancel(); } catch { }
         try { _heartbeatCts?.Dispose(); } catch { }
         _heartbeatCts = null;
 
-        _transport.Stop();
+        _rfTransport.Stop();
+        _wanTransport.Stop();
+
         LocalIpHost = null;
+        LocalIpWan = null;
         LocalNameCpa = null;
+        LocalIdTactico = null;
+        ActiveCotName = null;
+        ActiveCotIpWan = null;
+        _activeCotIdHex = null;
+        _wanConnectedSinceUtc = DateTime.MinValue;
+        _lastActiveCotHeartbeatUtc = DateTime.MinValue;
+
         _activeMulticastAddress = string.Empty;
-        _activePort = 0;
+        _activeRfPort = 0;
+        _activeWanPort = 0;
         _activeMulticastTtl = 0;
         _activeHeartbeatIntervalMs = 0;
     }
 
     private int BuildLocalStatusCode()
     {
-        int flags = (int)NodeStatusFlag.NodeStatusOnline | (int)NodeStatusFlag.NodeStatusRf;
+        int flags = (int)NodeStatusFlag.NodeStatusOnline;
+        flags |= ActiveLinkMode == ItdlLinkMode.Wan
+            ? (int)NodeStatusFlag.NodeStatusWan
+            : (int)NodeStatusFlag.NodeStatusRf;
+
         if (Volatile.Read(ref _isBftTransmitting))
         {
             flags |= (int)NodeStatusFlag.NodeStatusBftTx;
@@ -379,15 +710,54 @@ public sealed class ItdlDataLinkController : IItdlController
         return flags;
     }
 
-    public async Task<bool> SendHeartbeatAsync(CancellationToken cancellationToken = default)
+    private bool TryGetActiveLocalCredentials(out byte[] missionKey, out byte[] idTactico)
     {
-        if (!IsRunning || string.IsNullOrEmpty(LocalIpHost))
+        missionKey = [];
+        idTactico = [];
+
+        if (!IsRunning)
             return false;
 
-        byte[]? missionKey = _registry.GetMissionKeyForIp(LocalIpHost);
-        byte[]? myIdTactico = _registry.GetIdTacticoForIp(LocalIpHost);
+        if (ActiveLinkMode == ItdlLinkMode.Wan)
+        {
+            string? wanIp = LocalIpWan;
+            if (string.IsNullOrEmpty(wanIp))
+                return false;
 
-        if (missionKey is null || myIdTactico is null)
+            byte[]? mk = _registry.GetMissionKeyForWanIp(wanIp);
+            byte[]? id = _registry.GetIdTacticoForWanIp(wanIp);
+            if (mk is null || id is null)
+                return false;
+
+            missionKey = mk;
+            idTactico = id;
+            return true;
+        }
+
+        string? rfIp = LocalIpHost;
+        if (string.IsNullOrEmpty(rfIp))
+            return false;
+
+        byte[]? rfMk = _registry.GetMissionKeyForIp(rfIp);
+        byte[]? rfId = _registry.GetIdTacticoForIp(rfIp);
+        if (rfMk is null || rfId is null)
+            return false;
+
+        missionKey = rfMk;
+        idTactico = rfId;
+        return true;
+    }
+
+    private Task<bool> SendFrameViaActiveTransportAsync(byte[] frame, CancellationToken cancellationToken)
+    {
+        return ActiveLinkMode == ItdlLinkMode.Wan
+            ? _wanTransport.SendAsync(frame, cancellationToken)
+            : _rfTransport.SendAsync(frame, cancellationToken);
+    }
+
+    public async Task<bool> SendHeartbeatAsync(CancellationToken cancellationToken = default)
+    {
+        if (!TryGetActiveLocalCredentials(out byte[] missionKey, out byte[] myIdTactico))
             return false;
 
         var hb = new NodeHeartbeat
@@ -402,7 +772,7 @@ public sealed class ItdlDataLinkController : IItdlController
         if (frame.Length == 0)
             return false;
 
-        return await _transport.SendAsync(frame, cancellationToken).ConfigureAwait(false);
+        return await SendFrameViaActiveTransportAsync(frame, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> SendChatAsync(string text, CancellationToken cancellationToken = default)
@@ -410,18 +780,9 @@ public sealed class ItdlDataLinkController : IItdlController
         if (string.IsNullOrWhiteSpace(text))
             return false;
 
-        if (!IsRunning || string.IsNullOrEmpty(LocalIpHost))
+        if (!TryGetActiveLocalCredentials(out byte[] missionKey, out byte[] myIdTactico))
         {
-            _logService.Log("TX-ERR", "ITDL(MSJ) no enviado: enlace inactivo o sin Wi-Fi táctico.");
-            return false;
-        }
-
-        byte[]? missionKey = _registry.GetMissionKeyForIp(LocalIpHost);
-        byte[]? myIdTactico = _registry.GetIdTacticoForIp(LocalIpHost);
-
-        if (missionKey is null || myIdTactico is null)
-        {
-            _logService.Log("TX-ERR", "ITDL(MSJ) abortado: sin llave de misión o identidad local.");
+            _logService.Log("TX-ERR", "ITDL(MSJ) no enviado: enlace inactivo o sin identidad autorizada.");
             return false;
         }
 
@@ -441,7 +802,7 @@ public sealed class ItdlDataLinkController : IItdlController
             return false;
         }
 
-        bool sent = await _transport.SendAsync(frame, cancellationToken).ConfigureAwait(false);
+        bool sent = await SendFrameViaActiveTransportAsync(frame, cancellationToken).ConfigureAwait(false);
         if (sent)
         {
             _logService.Log("TX", $"ITDL(MSJ) enviado ({frame.Length} B)");
@@ -454,7 +815,6 @@ public sealed class ItdlDataLinkController : IItdlController
 
         return sent;
     }
-
 
     public Task<bool> SendTrackAsync(TacticalTrack track, CancellationToken cancellationToken = default)
     {
@@ -494,10 +854,7 @@ public sealed class ItdlDataLinkController : IItdlController
 
     private void StampRemitenteIfMissing(IMessage message)
     {
-        if (string.IsNullOrEmpty(LocalIpHost))
-            return;
-
-        byte[]? myIdTactico = _registry.GetIdTacticoForIp(LocalIpHost);
+        byte[]? myIdTactico = LocalIdTactico;
         if (myIdTactico is not { Length: > 0 })
             return;
 
@@ -518,24 +875,16 @@ public sealed class ItdlDataLinkController : IItdlController
     }
 
     private async Task<bool> SendTacticalMessageAsync(
-    ItdlMessageType messageType,
-    string shortTag,
-    IMessage message,
-    CancellationToken cancellationToken,
-    bool suppressLogs = false)
+        ItdlMessageType messageType,
+        string shortTag,
+        IMessage message,
+        CancellationToken cancellationToken,
+        bool suppressLogs = false)
     {
-        if (!IsRunning || string.IsNullOrEmpty(LocalIpHost))
+        if (!TryGetActiveLocalCredentials(out byte[] missionKey, out _))
         {
             if (!suppressLogs)
-                _logService.Log("TX-ERR", $"ITDL({shortTag}) no enviado: enlace inactivo o sin Wi-Fi táctico.");
-            return false;
-        }
-
-        byte[]? missionKey = _registry.GetMissionKeyForIp(LocalIpHost);
-        if (missionKey is null)
-        {
-            if (!suppressLogs)
-                _logService.Log("TX-ERR", $"ITDL({shortTag}) abortado: sin llave de misión activa.");
+                _logService.Log("TX-ERR", $"ITDL({shortTag}) no enviado: enlace inactivo.");
             return false;
         }
 
@@ -555,7 +904,7 @@ public sealed class ItdlDataLinkController : IItdlController
             return false;
         }
 
-        bool sent = await _transport.SendAsync(frame, cancellationToken).ConfigureAwait(false);
+        bool sent = await SendFrameViaActiveTransportAsync(frame, cancellationToken).ConfigureAwait(false);
         if (!suppressLogs)
         {
             if (sent)
@@ -566,8 +915,6 @@ public sealed class ItdlDataLinkController : IItdlController
 
         return sent;
     }
-
-
 
     private async Task HeartbeatLoopAsync(CancellationToken ct)
     {
@@ -604,18 +951,40 @@ public sealed class ItdlDataLinkController : IItdlController
         }
     }
 
-    private void OnDatagramReceived(byte[] rawData, string senderIp)
+    private void OnRfDatagramReceived(byte[] rawData, string senderIp)
     {
-        if (!string.IsNullOrEmpty(LocalIpHost) &&
-            string.Equals(senderIp, LocalIpHost, StringComparison.OrdinalIgnoreCase))
+        if (ActiveLinkMode != ItdlLinkMode.Rf)
+            return;
+
+        ProcessIncomingDatagram(rawData, senderIp, isWan: false);
+    }
+
+    private void OnWanDatagramReceived(byte[] rawData, string senderIp)
+    {
+        if (ActiveLinkMode != ItdlLinkMode.Wan)
+            return;
+
+        ProcessIncomingDatagram(rawData, senderIp, isWan: true);
+    }
+
+    private void ProcessIncomingDatagram(byte[] rawData, string senderIp, bool isWan)
+    {
+        string? localIp = isWan ? LocalIpWan : LocalIpHost;
+        if (!string.IsNullOrEmpty(localIp) &&
+            string.Equals(senderIp, localIp, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
 
-        byte[]? missionKey = _registry.GetMissionKeyForIp(senderIp);
+        // Aislamiento estricto de dominios (Regla #4): RF -> Mapa 1 (ip_host), WAN -> Mapa 2 (ip_wan)
+        byte[]? missionKey = isWan
+            ? _registry.GetMissionKeyForWanIp(senderIp)
+            : _registry.GetMissionKeyForIp(senderIp);
+
         if (missionKey is null)
         {
-            _logService.Log("RX-ERR", $"ITDL trama bloqueada (IP {senderIp} fuera de Plan)");
+            string domain = isWan ? "WAN" : "RF";
+            _logService.Log("RX-ERR", $"ITDL({domain}) trama bloqueada (IP {senderIp} fuera de Plan)");
             return;
         }
 
@@ -634,20 +1003,32 @@ public sealed class ItdlDataLinkController : IItdlController
                     {
                         var hb = NodeHeartbeat.Parser.ParseFrom(parsed.PlainProtobufPayload);
                         byte[] idBytes = hb.IdTactico.ToByteArray();
-                        if (idBytes.Length > 0)
-                        {
-                            string idHex = Convert.ToHexString(idBytes);
-                            TacticalNode? knownNode = _registry.GetNodeByIdTacticoHex(idHex);
-                            string nameCpa = knownNode?.NameCpa ?? "DESCONOCIDO";
-                            string role = knownNode?.Role ?? string.Empty;
-                            int statusCode = hb.StatusCode != 0
-                                ? hb.StatusCode
-                                : (int)NodeStatusFlag.NodeStatusOnline;
+                        if (idBytes.Length == 0 || IsSelfTacticalId(idBytes))
+                            break;
 
-                            RegisterActiveNodeHeartbeat(idHex, nameCpa, role, senderIp, statusCode);
-                            RecordHeartbeatLog();
-                            HeartbeatReceived?.Invoke(nameCpa, senderIp, idBytes);
+                        string idHex = Convert.ToHexString(idBytes);
+                        TacticalNode? knownNode = _registry.GetNodeByIdTacticoHex(idHex);
+                        string nameCpa = knownNode?.NameCpa ?? "DESCONOCIDO";
+                        string role = knownNode?.Role ?? string.Empty;
+                        int statusCode = hb.StatusCode != 0
+                            ? hb.StatusCode
+                            : (int)NodeStatusFlag.NodeStatusOnline;
+
+                        // En WAN Fan-Out el UDP viene del COT Hub; conservar la IP WAN real del nodo si existe en Plan
+                        string displayIp = isWan && knownNode is not null && !string.IsNullOrWhiteSpace(knownNode.IpWan)
+                            ? knownNode.IpWan
+                            : senderIp;
+
+                        if (isWan && !string.IsNullOrEmpty(_activeCotIdHex) &&
+                            string.Equals(idHex, _activeCotIdHex, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _lastActiveCotHeartbeatUtc = DateTime.UtcNow;
+                            ClearCotAlertIfRecovered();
                         }
+
+                        RegisterActiveNodeHeartbeat(idHex, nameCpa, role, displayIp, statusCode);
+                        RecordHeartbeatLog();
+                        HeartbeatReceived?.Invoke(nameCpa, displayIp, idBytes);
                         break;
                     }
 
@@ -655,6 +1036,9 @@ public sealed class ItdlDataLinkController : IItdlController
                     {
                         var chat = TacticalChat.Parser.ParseFrom(parsed.PlainProtobufPayload);
                         byte[] idBytes = chat.IdTactico.ToByteArray();
+                        if (IsSelfTacticalId(idBytes))
+                            break;
+
                         string nameCpa = _registry.GetNameCpaByIdTactico(idBytes);
                         _logService.Log("RX", $"ITDL(MSJ) recibido ({rawData.Length} B)");
                         ChatReceived?.Invoke(nameCpa, senderIp, chat);
@@ -664,7 +1048,9 @@ public sealed class ItdlDataLinkController : IItdlController
                 case ItdlMessageType.Track:
                     {
                         var track = TacticalTrack.Parser.ParseFrom(parsed.PlainProtobufPayload);
-                        if (!track.IdTactico.IsEmpty)
+                        if (!track.IdTactico.IsEmpty &&
+                            !IsSelfTacticalId(track.IdTactico.Span) &&
+                            !(isWan && !track.IdTacticoRemitente.IsEmpty && IsSelfTacticalId(track.IdTacticoRemitente.Span)))
                         {
                             RecordTrackLog(rawData.Length);
                             TrackReceived?.Invoke(track, senderIp);
@@ -675,7 +1061,8 @@ public sealed class ItdlDataLinkController : IItdlController
                 case ItdlMessageType.Poi:
                     {
                         var poi = PointOfInterest.Parser.ParseFrom(parsed.PlainProtobufPayload);
-                        if (!poi.IdTactico.IsEmpty)
+                        if (!poi.IdTactico.IsEmpty &&
+                            !(isWan && !poi.IdTacticoRemitente.IsEmpty && IsSelfTacticalId(poi.IdTacticoRemitente.Span)))
                         {
                             _logService.Log("RX", $"ITDL(POI) recibido ({rawData.Length} B)");
                             PoiReceived?.Invoke(poi, senderIp);
@@ -686,7 +1073,8 @@ public sealed class ItdlDataLinkController : IItdlController
                 case ItdlMessageType.Aoi:
                     {
                         var aoi = AreaOfInterest.Parser.ParseFrom(parsed.PlainProtobufPayload);
-                        if (!aoi.IdTactico.IsEmpty)
+                        if (!aoi.IdTactico.IsEmpty &&
+                            !(isWan && !aoi.IdTacticoRemitente.IsEmpty && IsSelfTacticalId(aoi.IdTacticoRemitente.Span)))
                         {
                             _logService.Log("RX", $"ITDL(AOI) recibido ({rawData.Length} B)");
                             AoiReceived?.Invoke(aoi, senderIp);
@@ -699,6 +1087,12 @@ public sealed class ItdlDataLinkController : IItdlController
         {
             _logService.Log("RX-ERR", $"Error Protobuf ({parsed.MessageType}): {ex.Message}");
         }
+    }
+
+    private bool IsSelfTacticalId(ReadOnlySpan<byte> candidateId)
+    {
+        byte[]? localId = LocalIdTactico;
+        return localId is { Length: > 0 } && candidateId.SequenceEqual(localId);
     }
 
     private void RecordHeartbeatLog()
@@ -777,6 +1171,11 @@ public sealed class ItdlDataLinkController : IItdlController
         try { _presenceSweepCts?.Dispose(); } catch { }
         _presenceSweepCts = null;
 
+        ClearOnlineNodes();
+    }
+
+    private void ClearOnlineNodes()
+    {
         if (!_onlineNodes.IsEmpty)
         {
             _onlineNodes.Clear();
@@ -792,6 +1191,7 @@ public sealed class ItdlDataLinkController : IItdlController
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
                 SweepExpiredNodes();
+                EvaluateCotHeartbeatWatchdog();
             }
         }
         catch (OperationCanceledException)
@@ -831,14 +1231,61 @@ public sealed class ItdlDataLinkController : IItdlController
         }
     }
 
+    private void EvaluateCotHeartbeatWatchdog()
+    {
+        if (ActiveLinkMode != ItdlLinkMode.Wan || !_wanTransport.IsRunning || string.IsNullOrEmpty(ActiveCotIpWan))
+            return;
+
+        DateTime referenceUtc = _lastActiveCotHeartbeatUtc != DateTime.MinValue
+            ? _lastActiveCotHeartbeatUtc
+            : _wanConnectedSinceUtc;
+
+        if (referenceUtc == DateTime.MinValue)
+            return;
+
+        double elapsedSec = (DateTime.UtcNow - referenceUtc).TotalSeconds;
+        if (elapsedSec > ItdlConstants.WanCotLossAlertSeconds && !Volatile.Read(ref _isCotHeartbeatLost))
+        {
+            Volatile.Write(ref _isCotHeartbeatLost, true);
+            string cotName = ActiveCotName ?? "COT";
+            string cotIp = ActiveCotIpWan;
+            string alertMsg = $"⚠ SIN LATIDO DE {cotName} ({cotIp}) > {ItdlConstants.WanCotLossAlertSeconds} s — Cambio manual si hay orden.";
+            _logService.Log("WAN-ALERT", alertMsg);
+            CotHeartbeatAlertChanged?.Invoke(true, alertMsg);
+        }
+    }
+
+    private void ClearCotAlertIfRecovered()
+    {
+        if (!Volatile.Read(ref _isCotHeartbeatLost))
+            return;
+
+        Volatile.Write(ref _isCotHeartbeatLost, false);
+        _logService.Log("WAN", $"Latido recuperado del COT {ActiveCotName ?? "COT"} ({ActiveCotIpWan ?? "--"}).");
+        CotHeartbeatAlertChanged?.Invoke(false, null);
+    }
+
+    private void ClearCotAlertLocked()
+    {
+        if (!Volatile.Read(ref _isCotHeartbeatLost))
+            return;
+
+        Volatile.Write(ref _isCotHeartbeatLost, false);
+        CotHeartbeatAlertChanged?.Invoke(false, null);
+    }
+
     public void Dispose()
     {
-        _transport.DatagramReceived -= OnDatagramReceived;
+        _rfTransport.DatagramReceived -= OnRfDatagramReceived;
+        _wanTransport.DatagramReceived -= OnWanDatagramReceived;
         _wifiMonitor.WifiReady -= OnWifiReady;
         _wifiMonitor.WifiLost -= OnWifiLost;
+        _wanMonitor.WanStateChanged -= OnWanStateChanged;
         _networkSettings.SettingsChanged -= OnNetworkSettingsChanged;
         Stop();
         _wifiMonitor.Dispose();
+        _wanMonitor.Dispose();
+        _wanTransport.Dispose();
         _lifecycleLock.Dispose();
     }
 }

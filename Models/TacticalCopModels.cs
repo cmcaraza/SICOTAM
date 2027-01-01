@@ -58,7 +58,8 @@ public sealed record CopTrackItem(
     bool IsTransmitted,
     long ReceivedUtcMs,
     bool IsOwnUnit = false,
-    OwnPositionVisualState OwnVisualState = OwnPositionVisualState.Silent)
+    OwnPositionVisualState OwnVisualState = OwnPositionVisualState.Silent,
+    string SenderName = "")
 {
     public string DisplayTitle => string.IsNullOrWhiteSpace(CallSign)
         ? $"TRK-{IdTacticoHex[..Math.Min(6, IdTacticoHex.Length)]}"
@@ -88,7 +89,8 @@ public sealed record CopPoiItem(
     bool IsRestored,
     bool IsManual,
     bool IsTransmitted,
-    long UpdatedUtcMs)
+    long UpdatedUtcMs,
+    string SenderName = "")
 {
     public string DisplayTitle => string.IsNullOrWhiteSpace(Name)
         ? $"POI-{IdTacticoHex[..Math.Min(6, IdTacticoHex.Length)]}"
@@ -117,7 +119,8 @@ public sealed record CopAoiItem(
     bool IsRestored,
     bool IsManual,
     bool IsTransmitted,
-    long UpdatedUtcMs)
+    long UpdatedUtcMs,
+    string SenderName = "")
 {
     public string DisplayTitle => ClassName;
     public string Subtitle => $"{AreaTypeName} · Alt {MinAlt:F0}-{MaxAlt:F0} ft";
@@ -139,4 +142,10 @@ public sealed record TacticalSelectionCard(
     string AccentHex,
     double TargetLatitude,
     double TargetLongitude,
-    bool CanShowTrail);
+    bool CanShowTrail,
+    string AuthorLine = "",
+    bool IsOwnUnit = false,
+    bool CanConfirmRx = false)
+{
+    public bool HasAuthor => !string.IsNullOrWhiteSpace(AuthorLine);
+}

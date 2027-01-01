@@ -13,6 +13,7 @@ public interface INetworkSettingsService
     bool TryValidateAndSave(
         string multicastIp,
         int port,
+        int wanPort,
         int ttl,
         int heartbeatMs,
         int presenceTimeoutSeconds,

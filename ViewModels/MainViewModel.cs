@@ -1,4 +1,5 @@
-﻿using CommunityToolkit.Mvvm.ComponentModel;
+﻿using System.Net;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SICOTAM.Models;
 using SICOTAM.Persistence;
@@ -23,6 +24,7 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly ITacticalCatalogService _catalogService;
     private readonly IHarrisNmeaListener _harrisNmeaListener;
     private readonly IOwnPositionBftService _bftService;
+    private readonly IWanNetworkMonitorService _wanMonitor;
     private int _itdlInitialized;
 
     public MapViewModel MapVm { get; }
@@ -74,8 +76,42 @@ public sealed partial class MainViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsRfOnlySelected))]
     [NotifyPropertyChangedFor(nameof(IsWanOnlySelected))]
     [NotifyPropertyChangedFor(nameof(IsHybridLinkSelected))]
+    [NotifyPropertyChangedFor(nameof(IsExternalGpsAllowed))]
+    [NotifyPropertyChangedFor(nameof(ExternalGpsLockHint))]
     [NotifyPropertyChangedFor(nameof(SelectedLinkModeDescription))]
     private string _selectedLinkMode = "RF";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCotPrimarySelected))]
+    [NotifyPropertyChangedFor(nameof(IsCotSecondarySelected))]
+    private int _activeWanHubIndex = 1;
+
+    [ObservableProperty]
+    private bool _hasCotPrimary;
+
+    [ObservableProperty]
+    private bool _hasCotSecondary;
+
+    [ObservableProperty]
+    private string _cotPrimaryButtonText = "COT PRINCIPAL\n(Sin definir en CSV)";
+
+    [ObservableProperty]
+    private string _cotSecondaryButtonText = "COT SECUNDARIO\n(Sin definir en CSV)";
+
+    [ObservableProperty]
+    private bool _isTailscaleActive;
+
+    [ObservableProperty]
+    private string _tailscaleStatusText = "INACTIVO · Sin túnel VPN (100.x.y.z)";
+
+    [ObservableProperty]
+    private string _tailscaleActionMessage = "Usa Conectar VPN o abre Tailscale si Android restringe el intent.";
+
+    [ObservableProperty]
+    private bool _hasCotHeartbeatAlert;
+
+    [ObservableProperty]
+    private string _cotHeartbeatAlertText = string.Empty;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsInternalGpsSelected))]
@@ -120,12 +156,19 @@ public sealed partial class MainViewModel : ObservableObject
     public bool IsRfOnlySelected => SelectedLinkMode == "RF";
     public bool IsWanOnlySelected => SelectedLinkMode == "WAN";
     public bool IsHybridLinkSelected => SelectedLinkMode == "RF+WAN";
+    public bool IsCotPrimarySelected => ActiveWanHubIndex == 1;
+    public bool IsCotSecondarySelected => ActiveWanHubIndex == 2;
+    public bool IsExternalGpsAllowed => !IsWanOnlySelected;
+
+    public string ExternalGpsLockHint => IsWanOnlySelected
+        ? "GPS Externo (Harris :10011) desactivado automáticamente en modo Solo WAN."
+        : string.Empty;
 
     public string SelectedLinkModeDescription => SelectedLinkMode switch
     {
-        "RF" => "Solo RF: Multicast UDP sobre Wi-Fi táctico (Harris ANW2C).",
-        "WAN" => "Solo WAN: Unicast cifrado por Tailscale / 4G (próxima fase).",
-        "RF+WAN" => "Híbrido RF + WAN: Doble socket simultáneo (próxima fase).",
+        "RF" => "Solo RF: Multicast UDP (:5005) sobre Wi-Fi táctico (Harris ANW2C).",
+        "WAN" => "Solo WAN: Unicast cifrado (:5006) por Tailscale hacia el COT seleccionado (Harris :10011 detenido).",
+        "RF+WAN" => "Pasarela RF + WAN: Doble socket simultáneo (reservado para Fase 5).",
         _ => string.Empty
     };
 
@@ -170,7 +213,8 @@ public sealed partial class MainViewModel : ObservableObject
         ITacticalCatalogService catalogService,
         IItdlBackgroundService backgroundService,
         IHarrisNmeaListener harrisNmeaListener,
-        IOwnPositionBftService bftService)
+        IOwnPositionBftService bftService,
+        IWanNetworkMonitorService wanMonitor)
     {
         MapVm = mapVm ?? throw new ArgumentNullException(nameof(mapVm));
         ChatVm = chatVm ?? throw new ArgumentNullException(nameof(chatVm));
@@ -188,10 +232,14 @@ public sealed partial class MainViewModel : ObservableObject
         _catalogService = catalogService ?? throw new ArgumentNullException(nameof(catalogService));
         _harrisNmeaListener = harrisNmeaListener ?? throw new ArgumentNullException(nameof(harrisNmeaListener));
         _bftService = bftService ?? throw new ArgumentNullException(nameof(bftService));
+        _wanMonitor = wanMonitor ?? throw new ArgumentNullException(nameof(wanMonitor));
 
         ArgumentNullException.ThrowIfNull(backgroundService);
         backgroundService.TaskRemoved += OnAndroidTaskRemoved;
         _itdlController.StatusChanged += OnItdlStatusChanged;
+        _itdlController.CotHeartbeatAlertChanged += OnCotHeartbeatAlertChanged;
+        _wanMonitor.WanStateChanged += OnWanStateChanged;
+        _planRegistry.PlanUpdated += _ => RefreshWanHubButtons();
         DrawingVm.MapPickModeChanged += OnDrawingMapPickModeChanged;
         _harrisNmeaListener.PositionDecoded += OnHarrisNmeaPositionDecoded;
         MapVm.PositionReceived += OnLocalPositionReceived;
@@ -208,6 +256,12 @@ public sealed partial class MainViewModel : ObservableObject
         if (value == TacticalPanel.Maps)
         {
             OfflineMapsVm.RefreshMaps();
+        }
+        if (value == TacticalPanel.Link)
+        {
+            _wanMonitor.RefreshNow();
+            RefreshWanUiState();
+            RefreshWanHubButtons();
         }
         if (value != TacticalPanel.None)
         {
@@ -255,8 +309,14 @@ public sealed partial class MainViewModel : ObservableObject
             await MapVm.StartTrackingAsync();
 
             await _itdlController.StartAsync();
-            await _harrisNmeaListener.StartAsync();
+            if (_itdlController.ActiveLinkMode == ItdlLinkMode.Rf)
+            {
+                await _harrisNmeaListener.StartAsync();
+            }
 
+            _wanMonitor.RefreshNow();
+            RefreshWanHubButtons();
+            RefreshWanUiState();
             RefreshMissionSummary();
             SyncBftUiState();
         }
@@ -290,14 +350,132 @@ public sealed partial class MainViewModel : ObservableObject
     private void ClosePanel() => ActivePanel = TacticalPanel.None;
 
     [RelayCommand]
-    private void SelectLinkMode(string? mode)
+    private async Task SelectLinkModeAsync(string? mode)
     {
-        if (mode is "RF" or "WAN" or "RF+WAN")
+        if (mode == "RF+WAN")
         {
-            SelectedLinkMode = mode;
-            HudModeBadge = mode;
-            _logService.Log("ENLACE", $"Modo seleccionado: {mode}");
+            _logService.Log("ENLACE", "Modo Pasarela RF + WAN reservado para Fase 5.");
+            await _navigationService.ShowMessageAsync(
+                "Pasarela RF + WAN (Fase 5)",
+                "La operación simultánea RF + WAN (pasarela táctica con Split Horizon y caché IV) se activará en la Fase 5.");
+            return;
         }
+
+        if (mode == "WAN")
+        {
+            SelectedLinkMode = "WAN";
+            HudModeBadge = "WAN";
+
+            // Doctrina v2.0.0: en Solo WAN detener Harris (:10011) y forzar GPS Interno
+            _harrisNmeaListener.Stop();
+            if (SelectedGpsSource != "Internal")
+            {
+                SelectedGpsSource = "Internal";
+                _bftService.SetGpsSource(false);
+                await MapVm.SetGpsSourceAsync(useExternalHarris: false);
+                _logService.Log("GPS", "GPS Interno forzado automáticamente en modo Solo WAN (Harris :10011 detenido).");
+            }
+            else
+            {
+                _logService.Log("NMEA", "Listener Harris :10011 detenido automáticamente en modo Solo WAN.");
+            }
+
+            RefreshWanHubButtons();
+            await _itdlController.SetLinkModeAsync(ItdlLinkMode.Wan);
+            _wanMonitor.RefreshNow();
+            RefreshWanUiState();
+            RefreshMissionSummary();
+            SyncBftUiState();
+            return;
+        }
+
+        if (mode == "RF")
+        {
+            SelectedLinkMode = "RF";
+            HudModeBadge = "RF";
+            HasCotHeartbeatAlert = false;
+            CotHeartbeatAlertText = string.Empty;
+
+            await _itdlController.SetLinkModeAsync(ItdlLinkMode.Rf);
+            await _harrisNmeaListener.StartAsync();
+            RefreshMissionSummary();
+            SyncBftUiState();
+        }
+    }
+
+    [RelayCommand]
+    private async Task SelectWanHubAsync(string? hubIndexText)
+    {
+        if (!int.TryParse(hubIndexText, out int hubIndex) || (hubIndex != 1 && hubIndex != 2))
+            return;
+
+        if (hubIndex == 1 && !HasCotPrimary)
+            return;
+
+        if (hubIndex == 2 && !HasCotSecondary)
+            return;
+
+        bool ok = await _itdlController.SetWanHubAsync(hubIndex);
+        if (ok)
+        {
+            ActiveWanHubIndex = hubIndex;
+            HasCotHeartbeatAlert = false;
+            CotHeartbeatAlertText = string.Empty;
+            RefreshMissionSummary();
+        }
+    }
+
+    [RelayCommand]
+    private void ConnectTailscale()
+    {
+        bool sent = _wanMonitor.TryRequestConnectVpn();
+        TailscaleActionMessage = sent
+            ? "Solicitud CONNECT_VPN enviada a Tailscale. Si Android la restringe, pulsa ABRIR TAILSCALE."
+            : "No se pudo enviar CONNECT_VPN. Usa el botón respaldo ABRIR TAILSCALE.";
+        _logService.Log("WAN", TailscaleActionMessage);
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(1500).ConfigureAwait(false);
+            _wanMonitor.RefreshNow();
+            RefreshWanUiState();
+        });
+    }
+
+    [RelayCommand]
+    private void DisconnectTailscale()
+    {
+        bool sent = _wanMonitor.TryRequestDisconnectVpn();
+        TailscaleActionMessage = sent
+            ? "Solicitud DISCONNECT_VPN enviada a Tailscale."
+            : "No se pudo enviar DISCONNECT_VPN. Usa ABRIR TAILSCALE para desconectar.";
+        _logService.Log("WAN", TailscaleActionMessage);
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(1500).ConfigureAwait(false);
+            _wanMonitor.RefreshNow();
+            RefreshWanUiState();
+        });
+    }
+
+    [RelayCommand]
+    private void OpenTailscaleApp()
+    {
+        bool opened = _wanMonitor.TryOpenTailscaleApp();
+        TailscaleActionMessage = opened
+            ? "Abriendo aplicación Tailscale..."
+            : "Tailscale (com.tailscale.ipn) no está instalado o no accesible en este dispositivo.";
+        _logService.Log("WAN", TailscaleActionMessage);
+    }
+
+    [RelayCommand]
+    private void RefreshTailscaleState()
+    {
+        _wanMonitor.RefreshNow();
+        RefreshWanUiState();
+        RefreshWanHubButtons();
+        RefreshMissionSummary();
     }
 
     [RelayCommand]
@@ -306,6 +484,12 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private async Task SelectGpsSourceAsync(string? source)
     {
+        if (source == "External" && IsWanOnlySelected)
+        {
+            _logService.Log("GPS", "GPS Externo (Harris) bloqueado en modo Solo WAN.");
+            return;
+        }
+
         if (source is "Internal" or "External")
         {
             SelectedGpsSource = source;
@@ -362,14 +546,15 @@ public sealed partial class MainViewModel : ObservableObject
                 return;
             }
 
-            string localIp = _itdlController.LocalIpHost ?? string.Empty;
+            string localIp = _itdlController.LocalActiveIp ?? string.Empty;
+            bool isWanMode = _itdlController.ActiveLinkMode == ItdlLinkMode.Wan;
             var localMatch = string.IsNullOrWhiteSpace(localIp)
                 ? null
                 : loadResult.Nodes.FirstOrDefault(n =>
-                    string.Equals(n.IpHost, localIp, StringComparison.OrdinalIgnoreCase));
+                    string.Equals(isWanMode ? n.IpWan : n.IpHost, localIp, StringComparison.OrdinalIgnoreCase));
 
             string identityLine = localMatch is not null
-                ? $"Identidad local: {localMatch.NameCpa} ({localMatch.IpHost})"
+                ? $"Identidad local: {localMatch.NameCpa} ({(isWanMode ? localMatch.IpWan : localMatch.IpHost)})"
                 : "Aviso: la IP actual no aparece en este plan (el enlace quedará en espera).";
 
             bool confirmed = await _navigationService.ShowConfirmationAsync(
@@ -410,6 +595,7 @@ public sealed partial class MainViewModel : ObservableObject
 
             await _itdlController.StartAsync();
             _bftService.ResetForPlanRotation();
+            RefreshWanHubButtons();
 
             PlanRotationStatus = $"Rotación exitosa | Folio: {loadResult.FolioSanitizado} ({loadResult.Nodes.Count} nodos)";
             _logService.Log(
@@ -586,15 +772,14 @@ public sealed partial class MainViewModel : ObservableObject
 
     private (byte[] IdTactico, string CallSign, string Role) ResolveOwnTacticalIdentity()
     {
-        if (!string.IsNullOrWhiteSpace(_itdlController.LocalIpHost))
+        byte[]? activeId = _itdlController.LocalIdTactico;
+        if (activeId is { Length: > 0 })
         {
-            byte[]? csvId = _planRegistry.GetIdTacticoForIp(_itdlController.LocalIpHost);
-            if (csvId is { Length: > 0 })
-            {
-                string name = _itdlController.LocalNameCpa ?? "LOCAL";
-                string role = _planRegistry.GetNodeByNameCpa(name)?.Role ?? "TIERRA";
-                return (csvId, name, role);
-            }
+            string name = _itdlController.LocalNameCpa ?? "LOCAL";
+            string role = _planRegistry.GetNodeByIdTactico(activeId)?.Role
+                ?? _planRegistry.GetNodeByNameCpa(name)?.Role
+                ?? "TIERRA";
+            return (activeId, name, role);
         }
 
         string folio = string.IsNullOrWhiteSpace(_planRegistry.ActiveFolio) ? "SIN_FOLIO" : _planRegistry.ActiveFolio;
@@ -633,6 +818,63 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void OnItdlStatusChanged(string _) => RefreshMissionSummary();
 
+    private void OnWanStateChanged(IPAddress? wanIp, string? interfaceName)
+    {
+        RefreshWanUiState();
+        RefreshMissionSummary();
+    }
+
+    private void OnCotHeartbeatAlertChanged(bool isLost, string? alertMessage)
+    {
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            HasCotHeartbeatAlert = isLost;
+            CotHeartbeatAlertText = isLost ? (alertMessage ?? "⚠ SIN LATIDO DEL COT (>20 s)") : string.Empty;
+        });
+    }
+
+    private void RefreshWanUiState()
+    {
+        bool active = _wanMonitor.IsVpnActive && _wanMonitor.LocalWanIp is not null;
+        string status = active
+            ? $"ACTIVO · {_wanMonitor.LocalWanIp} ({_wanMonitor.InterfaceName ?? "tun0"})"
+            : "INACTIVO · Sin túnel Tailscale (100.x.y.z)";
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            IsTailscaleActive = active;
+            TailscaleStatusText = status;
+        });
+    }
+
+    private void RefreshWanHubButtons()
+    {
+        TacticalNode? hub1 = _planRegistry.GetWanHubNode(1);
+        TacticalNode? hub2 = _planRegistry.GetWanHubNode(2);
+
+        bool has1 = hub1 is not null && !string.IsNullOrWhiteSpace(hub1.IpWan);
+        bool has2 = hub2 is not null && !string.IsNullOrWhiteSpace(hub2.IpWan);
+
+        string text1 = has1
+            ? $"COT PRINCIPAL\n{hub1!.NameCpa} · {hub1.IpWan}"
+            : "COT PRINCIPAL\n(No definido en CSV)";
+
+        string text2 = has2
+            ? $"COT SECUNDARIO\n{hub2!.NameCpa} · {hub2.IpWan}"
+            : "COT SECUNDARIO\n(No definido en CSV)";
+
+        int activeHub = _itdlController.ActiveWanHubIndex;
+
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            HasCotPrimary = has1;
+            HasCotSecondary = has2;
+            CotPrimaryButtonText = text1;
+            CotSecondaryButtonText = text2;
+            ActiveWanHubIndex = activeHub;
+        });
+    }
+
     private void SyncBftUiState()
     {
         bool enabled = _bftService.IsBftEnabled;
@@ -658,11 +900,15 @@ public sealed partial class MainViewModel : ObservableObject
             : _planRegistry.ActiveFolio;
 
         string identity = !string.IsNullOrWhiteSpace(_itdlController.LocalNameCpa) &&
-                          !string.IsNullOrWhiteSpace(_itdlController.LocalIpHost)
-            ? $"{_itdlController.LocalNameCpa} ({_itdlController.LocalIpHost})"
+                          !string.IsNullOrWhiteSpace(_itdlController.LocalActiveIp)
+            ? $"{_itdlController.LocalNameCpa} ({_itdlController.LocalActiveIp})"
             : "Detectando...";
 
-        string linkStatus = _itdlController.IsRunning ? "ITDL ACTIVO" : "EN ESPERA";
+        string linkStatus = _itdlController.IsRunning
+            ? (_itdlController.ActiveLinkMode == ItdlLinkMode.Wan
+                ? $"WAN -> {_itdlController.ActiveCotName ?? "COT"}"
+                : "ITDL RF ACTIVO")
+            : "EN ESPERA";
         string planFile = string.IsNullOrWhiteSpace(_planRegistry.ActivePlanFileName)
             ? "--"
             : _planRegistry.ActivePlanFileName;
